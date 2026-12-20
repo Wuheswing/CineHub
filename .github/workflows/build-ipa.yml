@@ -1,0 +1,97 @@
+name: Build iPadOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      player_core:
+        description: "Player core to bundle (ksplayer = FFmpeg/MKV full support, lite = native AVPlayer fast build)"
+        required: true
+        default: "ksplayer"
+        type: choice
+        options:
+          - ksplayer
+          - lite
+      bundle_id:
+        description: "Optional custom Bundle ID (e.g. com.yourname.cinehub)"
+        required: false
+        default: "com.cinehub.ipad"
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - "Sources/**"
+      - "Resources/**"
+      - "project*.yml"
+      - ".github/workflows/build-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: |
+          CORE="${{ github.event.inputs.player_core || 'ksplayer' }}"
+          BUNDLE_ID="${{ github.event.inputs.bundle_id || 'com.cinehub.ipad' }}"
+          if [ "$CORE" = "lite" ]; then
+            SPEC="project-lite.yml"
+          else
+            SPEC="project.yml"
+          fi
+          echo "Using spec: $SPEC with bundle id: $BUNDLE_ID"
+          sed -i '' "s|com.cinehub.ipad|${BUNDLE_ID}|g" "$SPEC"
+          xcodegen generate --spec "$SPEC"
+
+      - name: Resolve Swift Package dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project CineHub.xcodeproj \
+            -scheme CineHub
+
+      - name: Build unsigned iOS/iPadOS .app
+        run: |
+          xcodebuild build \
+            -project CineHub.xcodeproj \
+            -scheme CineHub \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          CORE="${{ github.event.inputs.player_core || 'ksplayer' }}"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/CineHub.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: CineHub.app not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -r -9 "CineHub-${CORE}-unsigned.ipa" Payload
+          ls -lh "CineHub-${CORE}-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineHub-${{ github.event.inputs.player_core || 'ksplayer' }}-unsigned-ipa
+          path: build/CineHub-*-unsigned.ipa
+          retention-days: 30

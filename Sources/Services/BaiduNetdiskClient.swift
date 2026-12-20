@@ -1,0 +1,459 @@
+import Foundation
+import AuthenticationServices
+import UIKit
+
+final class BaiduNetdiskClient: MediaProviderProtocol {
+    let source: MediaSource
+    private let session: URLSession
+
+    private static let baiduStreamUserAgent = "pan.baidu.com"
+
+    init(source: MediaSource, session: URLSession = .shared) {
+        self.source = source
+        self.session = session
+    }
+
+    private var currentAccessToken: String {
+        KeychainHelper.baiduAccessToken(for: source.id)
+    }
+
+    func testConnection() async throws -> String {
+        let info = try await fetchUserInfo()
+        let vipLabel: String
+        switch info.vipType {
+        case 2: vipLabel = "SVIP"
+        case 1: vipLabel = "VIP"
+        default: vipLabel = "普通用户"
+        }
+        return "已连接百度网盘：\(info.baiduName) (\(vipLabel))"
+    }
+
+    func fetchUserInfo() async throws -> BaiduUserInfo {
+        let token = try requireAccessToken()
+        var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/nas")!
+        components.queryItems = [
+            URLQueryItem(name: "method", value: "uinfo"),
+            URLQueryItem(name: "access_token", value: token)
+        ]
+
+        let data = try await performAuthorizedGET(url: components.url!)
+        let decoded = try JSONDecoder().decode(BaiduUserInfoResponse.self, from: data)
+        if let errno = decoded.errno, errno != 0 {
+            throw mapBaiduError(errno: errno, errmsg: decoded.errmsg)
+        }
+        return BaiduUserInfo(
+            baiduName: decoded.baiduName ?? decoded.netdiskName ?? "百度网盘用户",
+            vipType: decoded.vipType ?? 0
+        )
+    }
+
+    func listDirectory(at path: String) async throws -> [RemoteFileItem] {
+        let dir = normalizePath(path)
+        var allItems: [RemoteFileItem] = []
+        var start = 0
+        let limit = 1000
+
+        while true {
+            let token = try requireAccessToken()
+            var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/file")!
+            components.queryItems = [
+                URLQueryItem(name: "method", value: "list"),
+                URLQueryItem(name: "dir", value: dir),
+                URLQueryItem(name: "order", value: "name"),
+                URLQueryItem(name: "start", value: "\(start)"),
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "web", value: "web"),
+                URLQueryItem(name: "access_token", value: token)
+            ]
+
+            let data = try await performAuthorizedGET(url: components.url!)
+            let decoded = try JSONDecoder().decode(BaiduFileListResponse.self, from: data)
+            if decoded.errno != 0 {
+                throw mapBaiduError(errno: decoded.errno, errmsg: decoded.errmsg)
+            }
+
+            let batch = decoded.list ?? []
+            for entry in batch {
+                let item = RemoteFileItem(
+                    sourceID: source.id,
+                    name: entry.serverFilename,
+                    path: entry.path,
+                    isDirectory: entry.isdir == 1,
+                    size: entry.size,
+                    modifiedAt: Date(timeIntervalSince1970: TimeInterval(entry.serverMtime)),
+                    fsId: entry.fsId,
+                    mimeType: nil
+                )
+                allItems.append(item)
+            }
+
+            if batch.count < limit {
+                break
+            }
+            start += limit
+        }
+
+        return allItems.sorted { lhs, rhs in
+            if lhs.isDirectory != rhs.isDirectory {
+                return lhs.isDirectory && !rhs.isDirectory
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    func resolvePlayback(
+        path: String,
+        fsId: Int64?,
+        title: String,
+        subtitle: String?,
+        mediaKey: String,
+        mediaItemID: String?,
+        episodeID: String?,
+        startTime: Double
+    ) async throws -> PlaybackRequest {
+        let resolvedFsId: Int64
+        if let fsId {
+            resolvedFsId = fsId
+        } else {
+            resolvedFsId = try await lookupFsId(for: path)
+        }
+
+        let metas = try await fetchFileMetas(fsIds: [resolvedFsId])
+        guard let meta = metas.first, let rawDlink = meta.dlink, !rawDlink.isEmpty else {
+            throw ProviderError.fileNotFound("未能获取百度网盘播放直链 (dlink)")
+        }
+
+        let token = try requireAccessToken()
+        let separator = rawDlink.contains("?") ? "&" : "?"
+        let playableURLString = "\(rawDlink)\(separator)access_token=\(token)"
+        guard let streamURL = URL(string: playableURLString) else {
+            throw ProviderError.invalidURL(playableURLString)
+        }
+
+        let headers = [
+            "User-Agent": Self.baiduStreamUserAgent
+        ]
+
+        // Optionally discover matching external subtitles in the same folder
+        let externalSubtitles = await discoverExternalSubtitles(forVideoPath: path, token: token)
+
+        return PlaybackRequest(
+            title: title,
+            subtitle: subtitle,
+            url: streamURL,
+            headers: headers,
+            externalSubtitles: externalSubtitles,
+            startTime: startTime,
+            mediaKey: mediaKey,
+            mediaItemID: mediaItemID,
+            episodeID: episodeID
+        )
+    }
+
+    // MARK: - Internal API Calls
+
+    private func lookupFsId(for path: String) async throws -> Int64 {
+        let normalized = normalizePath(path)
+        let parent = (normalized as NSString).deletingLastPathComponent
+        let siblings = try await listDirectory(at: parent.isEmpty ? "/" : parent)
+        if let matched = siblings.first(where: { $0.path == normalized }), let fsId = matched.fsId {
+            return fsId
+        }
+        throw ProviderError.fileNotFound(path)
+    }
+
+    private func fetchFileMetas(fsIds: [Int64]) async throws -> [BaiduFileMeta] {
+        let token = try requireAccessToken()
+        let fsIdsParam = "[\(fsIds.map(String.init).joined(separator: ","))]"
+        var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")!
+        components.queryItems = [
+            URLQueryItem(name: "method", value: "filemetas"),
+            URLQueryItem(name: "fsids", value: fsIdsParam),
+            URLQueryItem(name: "dlink", value: "1"),
+            URLQueryItem(name: "access_token", value: token)
+        ]
+
+        let data = try await performAuthorizedGET(url: components.url!)
+        let decoded = try JSONDecoder().decode(BaiduFileMetasResponse.self, from: data)
+        if decoded.errno != 0 {
+            throw mapBaiduError(errno: decoded.errno, errmsg: decoded.errmsg)
+        }
+        return decoded.list ?? []
+    }
+
+    private func discoverExternalSubtitles(forVideoPath path: String, token: String) async -> [ExternalSubtitle] {
+        let parent = (path as NSString).deletingLastPathComponent
+        let videoStem = ((path as NSString).lastPathComponent as NSString)
+            .deletingPathExtension
+            .lowercased()
+
+        guard let siblings = try? await listDirectory(at: parent.isEmpty ? "/" : parent) else {
+            return []
+        }
+
+        let matchingSubs = siblings.filter { file in
+            guard file.isSubtitleFile else { return false }
+            let stem = file.baseNameWithoutExtension.lowercased()
+            return stem == videoStem || stem.hasPrefix(videoStem + ".") || stem.hasPrefix(videoStem + "_")
+        }
+
+        let subIds = matchingSubs.compactMap(\.fsId)
+        guard !subIds.isEmpty, let metas = try? await fetchFileMetas(fsIds: subIds) else {
+            return []
+        }
+
+        let metaById = Dictionary(uniqueKeysWithValues: metas.map { ($0.fsId, $0) })
+        var results: [ExternalSubtitle] = []
+        for sub in matchingSubs {
+            guard let fsId = sub.fsId,
+                  let dlink = metaById[fsId]?.dlink,
+                  !dlink.isEmpty else { continue }
+            let sep = dlink.contains("?") ? "&" : "?"
+            if let url = URL(string: "\(dlink)\(sep)access_token=\(token)") {
+                results.append(ExternalSubtitle(
+                    name: sub.name,
+                    url: url,
+                    headers: ["User-Agent": Self.baiduStreamUserAgent]
+                ))
+            }
+        }
+        return results
+    }
+
+    private func performAuthorizedGET(url: URL, allowRefreshRetry: Bool = true) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 25
+        request.setValue(Self.baiduStreamUserAgent, forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderError.parsingFailed("无效响应")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw ProviderError.httpError(http.statusCode, "百度网盘接口 HTTP 异常")
+        }
+
+        // Check for token expiration errno (111 or -6) and attempt automatic token refresh
+        if allowRefreshRetry,
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let errno = json["errno"] as? Int,
+           (errno == 111 || errno == -6) {
+            if let newToken = try? await refreshAccessToken() {
+                if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                    comps.queryItems = (comps.queryItems ?? []).map { item in
+                        item.name == "access_token"
+                            ? URLQueryItem(name: "access_token", value: newToken)
+                            : item
+                    }
+                    if let retriedURL = comps.url {
+                        return try await performAuthorizedGET(url: retriedURL, allowRefreshRetry: false)
+                    }
+                }
+            }
+        }
+
+        return data
+    }
+
+    func refreshAccessToken() async throws -> String {
+        let refreshToken = KeychainHelper.baiduRefreshToken(for: source.id)
+        let appSecret = KeychainHelper.baiduAppSecret(for: source.id)
+        guard !refreshToken.isEmpty, !source.baiduAppKey.isEmpty, !appSecret.isEmpty else {
+            throw ProviderError.unauthorized("缺少 Refresh Token 或 AppKey/SecretKey，请重新授权")
+        }
+
+        var components = URLComponents(string: "https://openapi.baidu.com/oauth/2.0/token")!
+        components.queryItems = [
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "refresh_token", value: refreshToken),
+            URLQueryItem(name: "client_id", value: source.baiduAppKey),
+            URLQueryItem(name: "client_secret", value: appSecret)
+        ]
+
+        let (data, _) = try await session.data(from: components.url!)
+        let tokenResp = try JSONDecoder().decode(BaiduOAuthTokenResponse.self, from: data)
+        guard let newAccess = tokenResp.accessToken, !newAccess.isEmpty else {
+            throw ProviderError.unauthorized(tokenResp.errorDescription ?? "刷新令牌失败")
+        }
+
+        KeychainHelper.saveBaiduCredentials(
+            accessToken: newAccess,
+            refreshToken: tokenResp.refreshToken,
+            sourceID: source.id
+        )
+        return newAccess
+    }
+
+    private func requireAccessToken() throws -> String {
+        let token = currentAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            throw ProviderError.unauthorized("尚未填入或获取百度网盘 Access Token")
+        }
+        return token
+    }
+
+    private func mapBaiduError(errno: Int, errmsg: String?) -> ProviderError {
+        switch errno {
+        case -6, 111:
+            return .unauthorized("百度网盘 Access Token 无效或已过期 (errno=\(errno))")
+        case -9:
+            return .fileNotFound("目录或文件不存在 (errno=-9)")
+        case 31034:
+            return .apiError(errno, "请求过于频繁，请稍后再试")
+        default:
+            return .apiError(errno, errmsg ?? "百度网盘接口错误")
+        }
+    }
+}
+
+// MARK: - Baidu OAuth 2.0 Helper
+
+@MainActor
+final class BaiduOAuthManager: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = BaiduOAuthManager()
+    private var currentSession: ASWebAuthenticationSession?
+
+    func authorize(
+        appKey: String,
+        appSecret: String,
+        redirectURI: String
+    ) async throws -> BaiduOAuthTokenResponse {
+        var authComponents = URLComponents(string: "https://openapi.baidu.com/oauth/2.0/authorize")!
+        authComponents.queryItems = [
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "client_id", value: appKey),
+            URLQueryItem(name: "redirect_uri", value: redirectURI),
+            URLQueryItem(name: "scope", value: "basic,netdisk"),
+            URLQueryItem(name: "display", value: "mobile")
+        ]
+
+        guard let authURL = authComponents.url,
+              let callbackScheme = URL(string: redirectURI)?.scheme else {
+            throw ProviderError.invalidURL("无效的 OAuth 回调地址：\(redirectURI)")
+        }
+
+        let callbackURL: URL = try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(
+                url: authURL,
+                callbackURLScheme: callbackScheme
+            ) { url, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let url {
+                    continuation.resume(returning: url)
+                } else {
+                    continuation.resume(throwing: ProviderError.unauthorized("用户取消了授权"))
+                }
+            }
+            session.presentationContextProvider = self
+            session.prefersEphemeralWebBrowserSession = false
+            self.currentSession = session
+            session.start()
+        }
+
+        guard let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
+              let code = comps.queryItems?.first(where: { $0.name == "code" })?.value else {
+            throw ProviderError.unauthorized("回调中未找到授权码 code")
+        }
+
+        var tokenComponents = URLComponents(string: "https://openapi.baidu.com/oauth/2.0/token")!
+        tokenComponents.queryItems = [
+            URLQueryItem(name: "grant_type", value: "authorization_code"),
+            URLQueryItem(name: "code", value: code),
+            URLQueryItem(name: "client_id", value: appKey),
+            URLQueryItem(name: "client_secret", value: appSecret),
+            URLQueryItem(name: "redirect_uri", value: redirectURI)
+        ]
+
+        let (data, _) = try await URLSession.shared.data(from: tokenComponents.url!)
+        let tokenResponse = try JSONDecoder().decode(BaiduOAuthTokenResponse.self, from: data)
+        guard let access = tokenResponse.accessToken, !access.isEmpty else {
+            throw ProviderError.unauthorized(tokenResponse.errorDescription ?? "换取 Access Token 失败")
+        }
+        return tokenResponse
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+    }
+}
+
+// MARK: - Baidu API DTOs
+
+struct BaiduUserInfo {
+    let baiduName: String
+    let vipType: Int
+}
+
+private struct BaiduUserInfoResponse: Decodable {
+    let errno: Int?
+    let errmsg: String?
+    let baiduName: String?
+    let netdiskName: String?
+    let vipType: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case errno, errmsg
+        case baiduName = "baidu_name"
+        case netdiskName = "netdisk_name"
+        case vipType = "vip_type"
+    }
+}
+
+private struct BaiduFileListResponse: Decodable {
+    let errno: Int
+    let errmsg: String?
+    let list: [BaiduFileEntry]?
+}
+
+private struct BaiduFileEntry: Decodable {
+    let fsId: Int64
+    let path: String
+    let serverFilename: String
+    let size: Int64
+    let isdir: Int
+    let serverMtime: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case fsId = "fs_id"
+        case path
+        case serverFilename = "server_filename"
+        case size, isdir
+        case serverMtime = "server_mtime"
+    }
+}
+
+private struct BaiduFileMetasResponse: Decodable {
+    let errno: Int
+    let errmsg: String?
+    let list: [BaiduFileMeta]?
+}
+
+private struct BaiduFileMeta: Decodable {
+    let fsId: Int64
+    let filename: String?
+    let dlink: String?
+
+    enum CodingKeys: String, CodingKey {
+        case fsId = "fs_id"
+        case filename
+        case dlink
+    }
+}
+
+struct BaiduOAuthTokenResponse: Decodable {
+    let accessToken: String?
+    let refreshToken: String?
+    let expiresIn: Int?
+    let errorDescription: String?
+
+    enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case refreshToken = "refresh_token"
+        case expiresIn = "expires_in"
+        case errorDescription = "error_description"
+    }
+}
