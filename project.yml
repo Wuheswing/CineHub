@@ -8,9 +8,9 @@ options:
   defaultConfig: Release
 
 packages:
-  KSPlayer:
-    url: https://github.com/kingslay/KSPlayer.git
-    branch: main
+  MobileVLCKit:
+    url: https://github.com/showbie/MobileVLCKit-SPM.git
+    from: 3.7.3
 
 targets:
   CineHub:
@@ -21,8 +21,8 @@ targets:
       - path: Sources
       - path: Resources
     dependencies:
-      - package: KSPlayer
-        product: KSPlayer
+      - package: MobileVLCKit
+        product: MobileVLCKit
     info:
       path: Resources/Info.plist
       properties:

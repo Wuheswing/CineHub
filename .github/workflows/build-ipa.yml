@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       player_core:
-        description: "Player core to bundle (ksplayer = FFmpeg/MKV full support, lite = native AVPlayer fast build)"
+        description: "Player core to bundle (vlc = MobileVLCKit FFmpeg/MKV/ASS full support, lite = native AVPlayer)"
         required: true
-        default: "ksplayer"
+        default: "vlc"
         type: choice
         options:
-          - ksplayer
+          - vlc
           - lite
       bundle_id:
         description: "Optional custom Bundle ID (e.g. com.yourname.cinehub)"
@@ -48,7 +48,7 @@ jobs:
 
       - name: Generate Xcode project
         run: |
-          CORE="${{ github.event.inputs.player_core || 'ksplayer' }}"
+          CORE="${{ github.event.inputs.player_core || 'vlc' }}"
           BUNDLE_ID="${{ github.event.inputs.bundle_id || 'com.cinehub.ipad' }}"
           if [ "$CORE" = "lite" ]; then
             SPEC="project-lite.yml"
@@ -81,7 +81,7 @@ jobs:
 
       - name: Package unsigned IPA
         run: |
-          CORE="${{ github.event.inputs.player_core || 'ksplayer' }}"
+          CORE="${{ github.event.inputs.player_core || 'vlc' }}"
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/CineHub.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "ERROR: CineHub.app not found at $APP_PATH"
@@ -96,6 +96,6 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CineHub-${{ github.event.inputs.player_core || 'ksplayer' }}-unsigned-ipa
+          name: CineHub-${{ github.event.inputs.player_core || 'vlc' }}-unsigned-ipa
           path: build/CineHub-*-unsigned.ipa
           retention-days: 30

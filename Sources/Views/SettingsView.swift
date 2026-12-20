@@ -5,8 +5,8 @@ struct SettingsView: View {
     @State private var showClearConfirm = false
 
     private var activeEngineLabel: String {
-        #if canImport(KSPlayer)
-        return "KSPlayer (FFmpeg / MKV / HDR / ASS 全能内核)"
+        #if canImport(MobileVLCKit)
+        return "MobileVLCKit (FFmpeg / VLC 全能硬解：MKV / HDR / ASS / 多音轨)"
         #else
         return "Native AVPlayer (轻量版 · 可一键调用 Infuse/VLC)"
         #endif
@@ -23,7 +23,6 @@ struct SettingsView: View {
                         .foregroundStyle(CineTheme.accent)
                 }
 
-                Toggle("优先使用 FFmpeg (KSMEPlayer) 解码", isOn: $store.settings.preferFFmpegCore)
                 Toggle("开启硬件解码 (VideoToolbox)", isOn: $store.settings.hardwareDecode)
                 Toggle("剧集播放完毕自动连播下一集", isOn: $store.settings.autoPlayNextEpisode)
 
