@@ -16,6 +16,7 @@ final class LibraryStore: ObservableObject {
     @Published var activePlayback: PlaybackRequest?
     @Published var alertMessage: String?
 
+    private var activeScanTask: Task<Void, Never>?
     private let storageDirectory: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -134,6 +135,13 @@ final class LibraryStore: ObservableObject {
 
     // MARK: - Scanning & TMDB Scraping
 
+    func cancelScan() {
+        activeScanTask?.cancel()
+        activeScanTask = nil
+        isScanning = false
+        scanStatusMessage = "已停止扫描（已入库的影片已自动保存）"
+    }
+
     func scanAllSources() async {
         for source in sources where source.type != .demo {
             let folders = source.libraryFolders.isEmpty ? [source.rootPath.isEmpty ? "/" : source.rootPath] : source.libraryFolders
@@ -144,7 +152,21 @@ final class LibraryStore: ObservableObject {
     }
 
     func scanFolder(path: String, in source: MediaSource) async {
-        guard !isScanning else { return }
+        guard !isScanning else {
+            alertMessage = "当前正在扫描中，请等待完成或先点击「停止」。"
+            return
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performScanFolder(path: path, in: source)
+        }
+        activeScanTask = task
+        await task.value
+        activeScanTask = nil
+    }
+
+    private func performScanFolder(path: String, in source: MediaSource) async {
         isScanning = true
         scanProgress = 0.05
         scanStatusMessage = "正在连接「\(source.name)」..."
@@ -156,7 +178,7 @@ final class LibraryStore: ObservableObject {
 
         do {
             let provider = MediaProviderFactory.makeProvider(for: source)
-            let videoFiles = try await provider.collectVideoFiles(
+            let scanResult = try await provider.collectVideoFiles(
                 in: path,
                 maxDepth: settings.scanMaxDepth
             ) { [weak self] message, count in
@@ -165,9 +187,10 @@ final class LibraryStore: ObservableObject {
                 }
             }
 
+            let videoFiles = scanResult.videoFiles
             if videoFiles.isEmpty {
                 scanStatusMessage = "未在 \(path) 中找到支持的视频文件"
-                alertMessage = "目录 \(path) 下未发现支持的视频文件。"
+                alertMessage = "目录 \(path) 下未发现支持的视频文件（已跳过异常子目录：\(scanResult.skippedFolderCount) 个）。"
                 return
             }
 
@@ -176,14 +199,38 @@ final class LibraryStore: ObservableObject {
             var mergedItems = items
             var tvShowsByKey: [String: MediaItem] = [:]
 
+            // Remove demo items once real media is found
+            if source.type != .demo {
+                mergedItems.removeAll { item in
+                    sources.first(where: { $0.id == item.sourceID })?.type == .demo
+                }
+            }
+
             // Pre-index existing TV shows so incremental scans merge episodes cleanly
             for existing in mergedItems where existing.type == .tvShow {
                 tvShowsByKey[existing.id] = existing
             }
 
+            func flushIncremental() {
+                var snapshot = mergedItems
+                for (_, show) in tvShowsByKey {
+                    if let idx = snapshot.firstIndex(where: { $0.id == show.id }) {
+                        snapshot[idx] = show
+                    } else {
+                        snapshot.append(show)
+                    }
+                }
+                items = snapshot
+                persistItems()
+            }
+
+            var processedCount = 0
+
             for (idx, file) in videoFiles.enumerated() {
-                scanProgress = 0.15 + 0.80 * (Double(idx) / max(total, 1))
-                scanStatusMessage = "正在刮削 (\(idx + 1)/\(videoFiles.count))：\(file.name)"
+                if Task.isCancelled { break }
+                processedCount = idx + 1
+                scanProgress = 0.15 + 0.82 * (Double(idx) / max(total, 1))
+                scanStatusMessage = "正在入库刮削 (\(idx + 1)/\(videoFiles.count))：\(file.name)"
 
                 let parsed = MediaFilenameParser.parse(filePath: file.path)
 
@@ -249,7 +296,7 @@ final class LibraryStore: ObservableObject {
                             type: .tvShow,
                             title: scraped?.title ?? parsed.cleanTitle,
                             originalTitle: scraped?.originalTitle,
-                            overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中填入 TMDB API Key 自动刮削。",
+                            overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中检查 TMDB API Key 或网络代理后重新刮削。",
                             year: scraped?.year ?? parsed.year,
                             rating: scraped?.rating,
                             genres: scraped?.genres ?? [],
@@ -277,7 +324,7 @@ final class LibraryStore: ObservableObject {
                         type: .movie,
                         title: scraped?.title ?? parsed.cleanTitle,
                         originalTitle: scraped?.originalTitle,
-                        overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中填入 TMDB API Key 自动刮削。",
+                        overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中检查 TMDB API Key 或网络代理后重新刮削。",
                         year: scraped?.year ?? parsed.year,
                         rating: scraped?.rating,
                         genres: scraped?.genres ?? [],
@@ -302,16 +349,15 @@ final class LibraryStore: ObservableObject {
                         mergedItems.append(movie)
                     }
                 }
-            }
 
-            // Merge updated TV shows back
-            for (_, show) in tvShowsByKey {
-                if let idx = mergedItems.firstIndex(where: { $0.id == show.id }) {
-                    mergedItems[idx] = show
-                } else {
-                    mergedItems.append(show)
+                // Flush incrementally every 10 files so large folders appear live on the poster wall
+                if (idx + 1) % 10 == 0 {
+                    flushIncremental()
                 }
             }
+
+            // Final flush
+            flushIncremental()
 
             // Record scanned folder on the source
             var updatedSource = source
@@ -321,16 +367,18 @@ final class LibraryStore: ObservableObject {
             updatedSource.lastSyncedAt = Date()
             updateSource(updatedSource)
 
-            // Remove demo items once real media is added
-            if source.type != .demo {
-                mergedItems.removeAll { item in
-                    sources.first(where: { $0.id == item.sourceID })?.type == .demo
-                }
+            let tmdbCircuitBroken = await tmdb.isCircuitBroken
+            var summary = "已入库 \(processedCount) 个视频文件"
+            if scanResult.skippedFolderCount > 0 {
+                summary += "（跳过 \(scanResult.skippedFolderCount) 个异常子目录）"
             }
-
-            items = mergedItems
-            persistItems()
-            scanStatusMessage = "刮削完成，共处理 \(videoFiles.count) 个视频文件"
+            if tmdbCircuitBroken {
+                summary += "。注意：TMDB 连接连续超时，已自动快速按文件名入库；请检查网络或配置 TMDB 反代后再点「刮削」。"
+            }
+            scanStatusMessage = summary
+            alertMessage = summary
+        } catch is CancellationError {
+            scanStatusMessage = "扫描已取消"
         } catch {
             alertMessage = "扫描失败：\(error.localizedDescription)"
             scanStatusMessage = "扫描失败"

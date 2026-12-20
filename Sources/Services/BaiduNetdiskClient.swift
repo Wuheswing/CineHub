@@ -101,6 +101,94 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
         }
     }
 
+    /// Fast recursive scan using Baidu `xpan/multimedia?method=listall` (1,000 items/request, unlimited depth),
+    /// with automatic fallback to rate-limited BFS if `listall` is restricted (e.g. errno 20020).
+    func collectVideoFiles(
+        in rootPath: String,
+        maxDepth: Int = 10,
+        onProgress: (@Sendable (String, Int) async -> Void)? = nil
+    ) async throws -> ScanCollectionResult {
+        let dir = normalizePath(rootPath)
+        do {
+            let fastFiles = try await listAllRecursiveVideos(in: dir, onProgress: onProgress)
+            if !fastFiles.isEmpty {
+                return ScanCollectionResult(videoFiles: fastFiles, skippedFolderCount: 0)
+            }
+        } catch {
+            // Fall back to throttled BFS when `listall` returns errno 20020 or is unavailable
+            await onProgress?("切换逐级安全扫描模式...", 0)
+        }
+
+        // Throttled BFS (~250ms per subfolder) to stay comfortably within Baidu QPS limits
+        return try await bfsCollectVideoFiles(
+            in: dir,
+            maxDepth: maxDepth,
+            delayNanoseconds: 250_000_000,
+            onProgress: onProgress
+        )
+    }
+
+    private func listAllRecursiveVideos(
+        in dir: String,
+        onProgress: (@Sendable (String, Int) async -> Void)?
+    ) async throws -> [RemoteFileItem] {
+        var collected: [RemoteFileItem] = []
+        var cursor = 0
+        let limit = 1000
+        var page = 0
+
+        while true {
+            try Task.checkCancellation()
+            page += 1
+            await onProgress?("正在极速递归扫描百度网盘（第 \(page) 页）...", collected.count)
+
+            let token = try requireAccessToken()
+            var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")!
+            components.queryItems = [
+                URLQueryItem(name: "method", value: "listall"),
+                URLQueryItem(name: "path", value: dir),
+                URLQueryItem(name: "recursion", value: "1"),
+                URLQueryItem(name: "start", value: "\(cursor)"),
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "web", value: "1"),
+                URLQueryItem(name: "access_token", value: token)
+            ]
+
+            let data = try await performAuthorizedGET(url: components.url!)
+            let decoded = try JSONDecoder().decode(BaiduListAllResponse.self, from: data)
+            if decoded.errno != 0 {
+                throw mapBaiduError(errno: decoded.errno, errmsg: decoded.errmsg)
+            }
+
+            let batch = decoded.list ?? []
+            for entry in batch where entry.isdir == 0 {
+                let item = RemoteFileItem(
+                    sourceID: source.id,
+                    name: entry.serverFilename,
+                    path: entry.path,
+                    isDirectory: false,
+                    size: entry.size,
+                    modifiedAt: Date(timeIntervalSince1970: TimeInterval(entry.serverMtime)),
+                    fsId: entry.fsId,
+                    mimeType: nil
+                )
+                if item.isVideoFile {
+                    collected.append(item)
+                }
+            }
+
+            let hasMore = (decoded.hasMore ?? 0) == 1
+            let nextCursor = decoded.cursor ?? (cursor + batch.count)
+            if !hasMore || batch.isEmpty || nextCursor <= cursor {
+                break
+            }
+            cursor = nextCursor
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+
+        return collected
+    }
+
     func resolvePlayback(
         path: String,
         fsId: Int64?,
@@ -220,9 +308,9 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
         return results
     }
 
-    private func performAuthorizedGET(url: URL, allowRefreshRetry: Bool = true) async throws -> Data {
+    private func performAuthorizedGET(url: URL, allowRefreshRetry: Bool = true, rateLimitAttempt: Int = 0) async throws -> Data {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 25
+        request.timeoutInterval = 60
         request.setValue(Self.baiduStreamUserAgent, forHTTPHeaderField: "User-Agent")
 
         let (data, response) = try await session.data(for: request)
@@ -233,20 +321,31 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
             throw ProviderError.httpError(http.statusCode, "百度网盘接口 HTTP 异常")
         }
 
-        // Check for token expiration errno (111 or -6) and attempt automatic token refresh
-        if allowRefreshRetry,
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let errno = json["errno"] as? Int,
-           (errno == 111 || errno == -6) {
-            if let newToken = try? await refreshAccessToken() {
-                if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                    comps.queryItems = (comps.queryItems ?? []).map { item in
-                        item.name == "access_token"
-                            ? URLQueryItem(name: "access_token", value: newToken)
-                            : item
-                    }
-                    if let retriedURL = comps.url {
-                        return try await performAuthorizedGET(url: retriedURL, allowRefreshRetry: false)
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let errno = json["errno"] as? Int {
+            // Auto backoff & retry on Baidu QPS rate limit (errno 31034 / 31066 / 429)
+            if (errno == 31034 || errno == 31066) && rateLimitAttempt < 3 {
+                let delaySec = UInt64(1 << rateLimitAttempt)
+                try? await Task.sleep(nanoseconds: delaySec * 1_000_000_000)
+                return try await performAuthorizedGET(
+                    url: url,
+                    allowRefreshRetry: allowRefreshRetry,
+                    rateLimitAttempt: rateLimitAttempt + 1
+                )
+            }
+
+            // Check for token expiration errno (111 or -6) and attempt automatic token refresh
+            if allowRefreshRetry && (errno == 111 || errno == -6) {
+                if let newToken = try? await refreshAccessToken() {
+                    if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                        comps.queryItems = (comps.queryItems ?? []).map { item in
+                            item.name == "access_token"
+                                ? URLQueryItem(name: "access_token", value: newToken)
+                                : item
+                        }
+                        if let retriedURL = comps.url {
+                            return try await performAuthorizedGET(url: retriedURL, allowRefreshRetry: false)
+                        }
                     }
                 }
             }
@@ -407,6 +506,19 @@ private struct BaiduFileListResponse: Decodable {
     let errno: Int
     let errmsg: String?
     let list: [BaiduFileEntry]?
+}
+
+private struct BaiduListAllResponse: Decodable {
+    let errno: Int
+    let errmsg: String?
+    let hasMore: Int?
+    let cursor: Int?
+    let list: [BaiduFileEntry]?
+
+    enum CodingKeys: String, CodingKey {
+        case errno, errmsg, cursor, list
+        case hasMore = "has_more"
+    }
 }
 
 private struct BaiduFileEntry: Decodable {

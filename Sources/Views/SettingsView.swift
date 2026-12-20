@@ -70,7 +70,7 @@ struct SettingsView: View {
                 Stepper(
                     "目录递归扫描深度：\(store.settings.scanMaxDepth) 层",
                     value: $store.settings.scanMaxDepth,
-                    in: 1...8
+                    in: 1...20
                 )
             } header: {
                 Text("TMDB 海报墙刮削设置")

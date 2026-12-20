@@ -29,9 +29,11 @@ actor TMDBService {
     private let settings: AppSettings
     private let session: URLSession
 
-    private var movieCache: [String: ScrapedMetadata] = [:]
-    private var tvCache: [String: ScrapedMetadata] = [:]
+    private var movieCache: [String: ScrapedMetadata?] = [:]
+    private var tvCache: [String: ScrapedMetadata?] = [:]
     private var seasonCache: [String: [Int: ScrapedEpisodeMetadata]] = [:]
+    private var consecutiveNetworkFailures: Int = 0
+    private var networkCircuitOpen: Bool = false
 
     init(settings: AppSettings, session: URLSession = .shared) {
         self.settings = settings
@@ -42,10 +44,14 @@ actor TMDBService {
         !settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    var isCircuitBroken: Bool {
+        networkCircuitOpen
+    }
+
     // MARK: - Movie
 
     func scrapeMovie(title: String, year: Int?) async -> ScrapedMetadata? {
-        guard isConfigured else { return nil }
+        guard isConfigured, !networkCircuitOpen else { return nil }
         let cacheKey = "\(title.lowercased())_\(year ?? 0)"
         if let cached = movieCache[cacheKey] { return cached }
 
@@ -58,14 +64,15 @@ actor TMDBService {
             queryItems.append(URLQueryItem(name: "year", value: "\(year)"))
         }
 
-        guard let searchResp: TMDBSearchResponse<TMDBMovieSummary> = try? await get(
+        guard let searchResp: TMDBSearchResponse<TMDBMovieSummary> = await safeGet(
             path: "/search/movie",
             queryItems: queryItems
         ), let first = searchResp.results.first else {
+            movieCache[cacheKey] = nil
             return nil
         }
 
-        let detail: TMDBMovieDetail? = try? await get(
+        let detail: TMDBMovieDetail? = await safeGet(
             path: "/movie/\(first.id)",
             queryItems: [
                 URLQueryItem(name: "language", value: settings.tmdbLanguage),
@@ -94,7 +101,7 @@ actor TMDBService {
     // MARK: - TV Show
 
     func scrapeTVShow(title: String, year: Int?) async -> ScrapedMetadata? {
-        guard isConfigured else { return nil }
+        guard isConfigured, !networkCircuitOpen else { return nil }
         let cacheKey = "\(title.lowercased())_\(year ?? 0)"
         if let cached = tvCache[cacheKey] { return cached }
 
@@ -107,14 +114,15 @@ actor TMDBService {
             queryItems.append(URLQueryItem(name: "first_air_date_year", value: "\(year)"))
         }
 
-        guard let searchResp: TMDBSearchResponse<TMDBTVSummary> = try? await get(
+        guard let searchResp: TMDBSearchResponse<TMDBTVSummary> = await safeGet(
             path: "/search/tv",
             queryItems: queryItems
         ), let first = searchResp.results.first else {
+            tvCache[cacheKey] = nil
             return nil
         }
 
-        let detail: TMDBTVDetail? = try? await get(
+        let detail: TMDBTVDetail? = await safeGet(
             path: "/tv/\(first.id)",
             queryItems: [
                 URLQueryItem(name: "language", value: settings.tmdbLanguage),
@@ -141,14 +149,15 @@ actor TMDBService {
     }
 
     func fetchSeasonEpisodes(tvID: Int, seasonNumber: Int) async -> [Int: ScrapedEpisodeMetadata] {
-        guard isConfigured else { return [:] }
+        guard isConfigured, !networkCircuitOpen else { return [:] }
         let cacheKey = "\(tvID)_S\(seasonNumber)"
         if let cached = seasonCache[cacheKey] { return cached }
 
-        guard let detail: TMDBSeasonDetail = try? await get(
+        guard let detail: TMDBSeasonDetail = await safeGet(
             path: "/tv/\(tvID)/season/\(seasonNumber)",
             queryItems: [URLQueryItem(name: "language", value: settings.tmdbLanguage)]
         ) else {
+            seasonCache[cacheKey] = [:]
             return [:]
         }
 
@@ -170,6 +179,26 @@ actor TMDBService {
 
     // MARK: - Networking
 
+    private func safeGet<T: Decodable>(path: String, queryItems: [URLQueryItem]) async -> T? {
+        guard !networkCircuitOpen else { return nil }
+        do {
+            let value: T = try await get(path: path, queryItems: queryItems)
+            consecutiveNetworkFailures = 0
+            return value
+        } catch let urlError as URLError {
+            // Network unreachable / timeout / TLS blocked
+            if urlError.code != .cancelled {
+                consecutiveNetworkFailures += 1
+                if consecutiveNetworkFailures >= 3 {
+                    networkCircuitOpen = true
+                }
+            }
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
     private func get<T: Decodable>(path: String, queryItems: [URLQueryItem]) async throws -> T {
         let rawKey = settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let isBearerToken = rawKey.count > 60 || rawKey.hasPrefix("eyJ")
@@ -189,7 +218,7 @@ actor TMDBService {
         }
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 8
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if isBearerToken {
             request.setValue("Bearer \(rawKey)", forHTTPHeaderField: "Authorization")

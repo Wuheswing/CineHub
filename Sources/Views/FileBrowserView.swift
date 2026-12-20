@@ -82,6 +82,10 @@ struct FileBrowserView: View {
             }
         }
         .background(CineTheme.bgPrimary.ignoresSafeArea())
+        .safeAreaInset(edge: .top) {
+            ScanningBannerView()
+                .padding(.bottom, store.isScanning ? 8 : 0)
+        }
         .navigationTitle(folderDisplayName)
         .searchable(text: $searchText, prompt: "筛选当前目录文件")
         .toolbar {

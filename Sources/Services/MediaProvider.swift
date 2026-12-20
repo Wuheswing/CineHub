@@ -29,10 +29,20 @@ enum ProviderError: LocalizedError {
     }
 }
 
+struct ScanCollectionResult {
+    let videoFiles: [RemoteFileItem]
+    let skippedFolderCount: Int
+}
+
 protocol MediaProviderProtocol {
     var source: MediaSource { get }
     func testConnection() async throws -> String
     func listDirectory(at path: String) async throws -> [RemoteFileItem]
+    func collectVideoFiles(
+        in rootPath: String,
+        maxDepth: Int,
+        onProgress: (@Sendable (String, Int) async -> Void)?
+    ) async throws -> ScanCollectionResult
     func resolvePlayback(
         path: String,
         fsId: Int64?,
@@ -46,24 +56,51 @@ protocol MediaProviderProtocol {
 }
 
 extension MediaProviderProtocol {
-    /// Breadth-first scan for video files under `rootPath` up to `maxDepth`.
+    /// Resilient breadth-first scan with per-folder retry so one failing subfolder never aborts a large scan.
     func collectVideoFiles(
         in rootPath: String,
-        maxDepth: Int = 4,
+        maxDepth: Int = 10,
         onProgress: (@Sendable (String, Int) async -> Void)? = nil
-    ) async throws -> [RemoteFileItem] {
+    ) async throws -> ScanCollectionResult {
+        try await bfsCollectVideoFiles(in: rootPath, maxDepth: maxDepth, delayNanoseconds: 0, onProgress: onProgress)
+    }
+
+    func bfsCollectVideoFiles(
+        in rootPath: String,
+        maxDepth: Int,
+        delayNanoseconds: UInt64,
+        onProgress: (@Sendable (String, Int) async -> Void)?
+    ) async throws -> ScanCollectionResult {
         var collected: [RemoteFileItem] = []
-        var queue: [(path: String, depth: Int)] = [(normalizePath(rootPath), 0)]
+        var skippedFolders = 0
+        let normalizedRoot = normalizePath(rootPath)
+        var queue: [(path: String, depth: Int)] = [(normalizedRoot, 0)]
         var visited: Set<String> = []
 
         while !queue.isEmpty {
+            try Task.checkCancellation()
             let current = queue.removeFirst()
             guard !visited.contains(current.path) else { continue }
             visited.insert(current.path)
 
-            await onProgress?("正在扫描目录：\(current.path)", collected.count)
+            await onProgress?("正在扫描：\(current.path)（队列剩余 \(queue.count) 个目录）", collected.count)
 
-            let children = try await listDirectory(at: current.path)
+            if delayNanoseconds > 0 && visited.count > 1 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+
+            let children: [RemoteFileItem]
+            do {
+                children = try await listDirectoryWithRetry(at: current.path)
+            } catch {
+                // If the root folder itself fails, propagate error so user knows why
+                if current.path == normalizedRoot {
+                    throw error
+                }
+                skippedFolders += 1
+                continue
+            }
+
             for item in children {
                 if item.isDirectory {
                     if current.depth < maxDepth {
@@ -78,7 +115,23 @@ extension MediaProviderProtocol {
             }
         }
 
-        return collected
+        return ScanCollectionResult(videoFiles: collected, skippedFolderCount: skippedFolders)
+    }
+
+    private func listDirectoryWithRetry(at path: String, maxAttempts: Int = 2) async throws -> [RemoteFileItem] {
+        var lastError: Error?
+        for attempt in 0..<maxAttempts {
+            try Task.checkCancellation()
+            do {
+                return try await listDirectory(at: path)
+            } catch {
+                lastError = error
+                if attempt + 1 < maxAttempts {
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                }
+            }
+        }
+        throw lastError ?? ProviderError.parsingFailed("无法读取目录：\(path)")
     }
 
     func normalizePath(_ raw: String) -> String {

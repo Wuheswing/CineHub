@@ -35,7 +35,7 @@ final class WebDAVClient: MediaProviderProtocol {
 
         var request = URLRequest(url: url)
         request.httpMethod = "PROPFIND"
-        request.timeoutInterval = 25
+        request.timeoutInterval = 60
         request.setValue("1", forHTTPHeaderField: "Depth")
         request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
         for (key, value) in authHeaders {
@@ -305,6 +305,10 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
             rawPath = parsedURL.path
         } else {
             rawPath = currentHref.removingPercentEncoding ?? currentHref
+        }
+        // Handle servers that double-encode or mix raw UTF-8 with percent encoding
+        if rawPath.contains("%"), let decoded = rawPath.removingPercentEncoding {
+            rawPath = decoded
         }
 
         // Remove WebDAV base URL path prefix (e.g. /dav) if present

@@ -430,6 +430,8 @@ private struct VLCVideoSurfaceView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .black
+        // Critical: prevent MobileVLCKit's internal OpenGL/Metal view from swallowing SwiftUI taps
+        view.isUserInteractionEnabled = false
         DispatchQueue.main.async {
             onSurfaceReady(view)
         }
@@ -475,15 +477,29 @@ private struct VLCFullPlayerView: View {
                     scheduleAutoHide()
                 }
                 .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showControls.toggle()
-                    }
-                    if showControls {
+                .allowsHitTesting(false)
+
+                // Dedicated full-screen tap receiver above the video surface so center taps always toggle controls
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        controller.togglePlayPause()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showControls = true
+                        }
                         scheduleAutoHide()
                     }
-                }
+                    .onTapGesture(count: 1) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showControls.toggle()
+                        }
+                        if showControls {
+                            scheduleAutoHide()
+                        } else {
+                            hideWorkItem?.cancel()
+                        }
+                    }
 
                 if controller.isBuffering && controller.errorMessage == nil {
                     VStack(spacing: 12) {

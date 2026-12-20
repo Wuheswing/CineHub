@@ -242,6 +242,14 @@ struct ScanningBannerView: View {
                     ProgressView(value: store.scanProgress)
                         .tint(CineTheme.accent)
                 }
+                Button("停止") {
+                    store.cancelScan()
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.white.opacity(0.14), in: Capsule())
+                .foregroundStyle(.white)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

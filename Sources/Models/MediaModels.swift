@@ -265,7 +265,7 @@ struct AppSettings: Codable, Hashable {
     var autoPlayNextEpisode: Bool = true
     var defaultPlaybackRate: Double = 1.0
     var maxBufferDuration: Double = 60.0
-    var scanMaxDepth: Int = 4
+    var scanMaxDepth: Int = 10
 
     var cleanTMDBAPIBaseURL: String {
         var value = tmdbAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)

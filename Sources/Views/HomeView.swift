@@ -223,6 +223,24 @@ struct HomeView: View {
                             .frame(width: 162)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                Task { await store.play(item: item) }
+                            } label: {
+                                Label("立即播放", systemImage: "play.fill")
+                            }
+                            Button {
+                                store.toggleFavorite(for: item.id)
+                            } label: {
+                                Label(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.slash" : "heart")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                store.removeItem(item)
+                            } label: {
+                                Label("从海报墙删除", systemImage: "trash")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 20)
