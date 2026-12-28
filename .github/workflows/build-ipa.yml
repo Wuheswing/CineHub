@@ -27,17 +27,20 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select latest Xcode (Swift 6.2+)
+      - name: Select latest stable Xcode
         run: |
           ls -d /Applications/Xcode*.app
-          LATEST_XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode-26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app /Applications/Xcode-*.app 2>/dev/null | grep -i -v "beta" | sort -V | tail -n 1)
+          if [ -z "$LATEST_XCODE" ]; then
+            LATEST_XCODE="/Applications/Xcode.app"
+          fi
           echo "Selecting Xcode: $LATEST_XCODE"
           sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
           xcodebuild -version
