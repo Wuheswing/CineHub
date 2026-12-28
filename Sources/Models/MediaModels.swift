@@ -252,6 +252,24 @@ struct PlaybackRequest: Identifiable, Hashable {
     let episodeID: String?
 }
 
+// MARK: - Config Backup Models
+
+struct ExportedSourceCredential: Codable, Hashable {
+    var source: MediaSource
+    var webdavPassword: String?
+    var baiduAccessToken: String?
+    var baiduRefreshToken: String?
+    var baiduAppSecret: String?
+}
+
+struct CineHubConfigBackup: Codable {
+    var version: Int = 1
+    var exportedAt: Date = Date()
+    var settings: AppSettings
+    var globalBaiduAppSecret: String?
+    var sources: [ExportedSourceCredential]
+}
+
 // MARK: - Settings
 
 struct AppSettings: Codable, Hashable {
@@ -260,12 +278,59 @@ struct AppSettings: Codable, Hashable {
     var tmdbImageBaseURL: String = "https://image.tmdb.org/t/p"
     var tmdbLanguage: String = "zh-CN"
 
+    var defaultBaiduAppKey: String = ""
+
     var preferFFmpegCore: Bool = true
     var hardwareDecode: Bool = true
     var autoPlayNextEpisode: Bool = true
     var defaultPlaybackRate: Double = 1.0
+    var startupBufferSeconds: Double = 2.0
     var maxBufferDuration: Double = 60.0
     var scanMaxDepth: Int = 10
+
+    init(
+        tmdbAPIKey: String = "",
+        tmdbAPIBaseURL: String = "https://api.themoviedb.org/3",
+        tmdbImageBaseURL: String = "https://image.tmdb.org/t/p",
+        tmdbLanguage: String = "zh-CN",
+        defaultBaiduAppKey: String = "",
+        preferFFmpegCore: Bool = true,
+        hardwareDecode: Bool = true,
+        autoPlayNextEpisode: Bool = true,
+        defaultPlaybackRate: Double = 1.0,
+        startupBufferSeconds: Double = 2.0,
+        maxBufferDuration: Double = 60.0,
+        scanMaxDepth: Int = 10
+    ) {
+        self.tmdbAPIKey = tmdbAPIKey
+        self.tmdbAPIBaseURL = tmdbAPIBaseURL
+        self.tmdbImageBaseURL = tmdbImageBaseURL
+        self.tmdbLanguage = tmdbLanguage
+        self.defaultBaiduAppKey = defaultBaiduAppKey
+        self.preferFFmpegCore = preferFFmpegCore
+        self.hardwareDecode = hardwareDecode
+        self.autoPlayNextEpisode = autoPlayNextEpisode
+        self.defaultPlaybackRate = defaultPlaybackRate
+        self.startupBufferSeconds = startupBufferSeconds
+        self.maxBufferDuration = maxBufferDuration
+        self.scanMaxDepth = scanMaxDepth
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.tmdbAPIKey = try container.decodeIfPresent(String.self, forKey: .tmdbAPIKey) ?? ""
+        self.tmdbAPIBaseURL = try container.decodeIfPresent(String.self, forKey: .tmdbAPIBaseURL) ?? "https://api.themoviedb.org/3"
+        self.tmdbImageBaseURL = try container.decodeIfPresent(String.self, forKey: .tmdbImageBaseURL) ?? "https://image.tmdb.org/t/p"
+        self.tmdbLanguage = try container.decodeIfPresent(String.self, forKey: .tmdbLanguage) ?? "zh-CN"
+        self.defaultBaiduAppKey = try container.decodeIfPresent(String.self, forKey: .defaultBaiduAppKey) ?? ""
+        self.preferFFmpegCore = try container.decodeIfPresent(Bool.self, forKey: .preferFFmpegCore) ?? true
+        self.hardwareDecode = try container.decodeIfPresent(Bool.self, forKey: .hardwareDecode) ?? true
+        self.autoPlayNextEpisode = try container.decodeIfPresent(Bool.self, forKey: .autoPlayNextEpisode) ?? true
+        self.defaultPlaybackRate = try container.decodeIfPresent(Double.self, forKey: .defaultPlaybackRate) ?? 1.0
+        self.startupBufferSeconds = try container.decodeIfPresent(Double.self, forKey: .startupBufferSeconds) ?? 2.0
+        self.maxBufferDuration = try container.decodeIfPresent(Double.self, forKey: .maxBufferDuration) ?? 60.0
+        self.scanMaxDepth = try container.decodeIfPresent(Int.self, forKey: .scanMaxDepth) ?? 10
+    }
 
     var cleanTMDBAPIBaseURL: String {
         var value = tmdbAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)

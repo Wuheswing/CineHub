@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>TMDBAPIKey</key>
+	<string></string>
+	<key>TMDBAPIBaseURL</key>
+	<string></string>
+	<key>TMDBImageBaseURL</key>
+	<string></string>
+	<key>BaiduAppKey</key>
+	<string></string>
+	<key>BaiduAppSecret</key>
+	<string></string>
+	<key>BaiduAccessToken</key>
+	<string></string>
+	<key>BaiduRefreshToken</key>
+	<string></string>
+	<key>BaiduRootPath</key>
+	<string></string>
+</dict>
+</plist>

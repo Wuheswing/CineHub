@@ -3,6 +3,7 @@ import SwiftUI
 struct SourcesView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var showAddSheet = false
+    @State private var editingSource: MediaSource?
     @State private var testingSourceID: UUID?
 
     private var realSources: [MediaSource] {
@@ -45,6 +46,10 @@ struct SourcesView: View {
             AddSourceSheet()
                 .environmentObject(store)
         }
+        .sheet(item: $editingSource) { source in
+            AddSourceSheet(editingSource: source)
+                .environmentObject(store)
+        }
         .navigationDestination(for: SourceBrowseRoute.self) { route in
             FileBrowserView(source: route.source, currentPath: route.path)
         }
@@ -83,6 +88,12 @@ struct SourcesView: View {
                 Spacer()
 
                 Menu {
+                    Button {
+                        editingSource = source
+                    } label: {
+                        Label("编辑 / 重新授权", systemImage: "pencil")
+                    }
+
                     Button {
                         testSource(source)
                     } label: {

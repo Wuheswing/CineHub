@@ -97,7 +97,7 @@ final class WebDAVClient: MediaProviderProtocol {
     ) async throws -> PlaybackRequest {
         let normalized = normalizePath(path)
         let streamURL = try buildURL(for: normalized, isDirectory: false)
-        let subtitles = await discoverExternalSubtitles(forVideoPath: normalized)
+        let subtitles = await discoverExternalSubtitlesWithTimeout(forVideoPath: normalized, timeoutSeconds: 2.5)
 
         return PlaybackRequest(
             title: title,
@@ -113,6 +113,24 @@ final class WebDAVClient: MediaProviderProtocol {
     }
 
     // MARK: - Helpers
+
+    private func discoverExternalSubtitlesWithTimeout(
+        forVideoPath videoPath: String,
+        timeoutSeconds: Double = 2.5
+    ) async -> [ExternalSubtitle] {
+        await withTaskGroup(of: [ExternalSubtitle].self) { group in
+            group.addTask {
+                await self.discoverExternalSubtitles(forVideoPath: videoPath)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                return []
+            }
+            let first = await group.next() ?? []
+            group.cancelAll()
+            return first
+        }
+    }
 
     private func discoverExternalSubtitles(forVideoPath videoPath: String) async -> [ExternalSubtitle] {
         let parentDir = (videoPath as NSString).deletingLastPathComponent

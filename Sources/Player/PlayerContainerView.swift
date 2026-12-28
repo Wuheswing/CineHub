@@ -197,6 +197,7 @@ private struct TrackOption: Identifiable, Hashable {
 private final class VLCPlayerController: NSObject, ObservableObject {
     @Published var isPlaying = false
     @Published var isBuffering = true
+    @Published var isBufferStalled = false
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var playbackRate: Float = 1.0
@@ -211,7 +212,18 @@ private final class VLCPlayerController: NSObject, ObservableObject {
 
     private var pendingStartTime: Double = 0
     private var didSeekInitialTime = false
+    private var didRefreshTracksOnce = false
+    private var didSecondaryTrackRefresh = false
     private var lastSavedTick: Double = -10
+    private var lastTimeUIUpdate: Date = .distantPast
+    private var lastSeekTimestamp: Date = .distantPast
+    private var pendingSeekTarget: Double?
+    private var seekWatchdogTask: Task<Void, Never>?
+    private var isStopped = false
+
+    private var activeRequest: PlaybackRequest?
+    private var activeSettings: AppSettings?
+    private weak var activeDrawable: UIView?
     private var onProgress: ((Double, Double) -> Void)?
     private var onEnded: (() -> Void)?
 
@@ -227,20 +239,41 @@ private final class VLCPlayerController: NSObject, ObservableObject {
         onProgress: @escaping (Double, Double) -> Void,
         onEnded: @escaping () -> Void
     ) {
+        self.isStopped = false
+        self.activeRequest = request
+        self.activeSettings = settings
+        self.activeDrawable = drawable
         self.onProgress = onProgress
         self.onEnded = onEnded
         self.pendingStartTime = request.startTime
         self.didSeekInitialTime = request.startTime <= 5
+        self.didRefreshTracksOnce = false
+        self.didSecondaryTrackRefresh = false
+        self.lastTimeUIUpdate = .distantPast
+        self.lastSeekTimestamp = .distantPast
+        self.pendingSeekTarget = nil
+        self.isBufferStalled = false
+        self.isBuffering = true
         self.playbackRate = Float(settings.defaultPlaybackRate)
 
         player.drawable = drawable
+        loadMedia(request: request, settings: settings, startTime: request.startTime)
+        startSeekWatchdog()
+    }
 
+    private func loadMedia(request: PlaybackRequest, settings: AppSettings, startTime: Double) {
         let resolvedURL = Self.embedBasicAuthIfNeeded(url: request.url, headers: request.headers)
         let media = VLCMedia(url: resolvedURL)
 
+        let cachingMs = Int(min(max(settings.startupBufferSeconds, 0.8), 8.0) * 1000)
         var options: [String: Any] = [
-            "network-caching": Int(min(max(settings.maxBufferDuration, 5), 60) * 1000)
+            "network-caching": cachingMs,
+            "http-reconnect": true,
+            "clock-jitter": 0
         ]
+        if startTime > 5 {
+            options["start-time"] = Int(startTime)
+        }
         if let ua = request.headers["User-Agent"], !ua.isEmpty {
             options["http-user-agent"] = ua
         }
@@ -265,19 +298,65 @@ private final class VLCPlayerController: NSObject, ObservableObject {
         }
     }
 
+    func retryCurrentPosition() {
+        guard let request = activeRequest, let settings = activeSettings, !isStopped else { return }
+        let resumeAt = max(0, currentTime)
+        cancelSeekWatchdog()
+        isBufferStalled = false
+        isBuffering = true
+        errorMessage = nil
+        didRefreshTracksOnce = false
+        didSecondaryTrackRefresh = false
+        pendingStartTime = resumeAt
+        didSeekInitialTime = resumeAt <= 5
+        pendingSeekTarget = resumeAt > 5 ? resumeAt : nil
+        lastSeekTimestamp = Date()
+
+        let mediaPlayer = self.player
+        mediaPlayer.delegate = nil
+        Task { [weak self] in
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    mediaPlayer.stop()
+                    continuation.resume()
+                }
+            }
+            guard let self, !self.isStopped else { return }
+            self.player.delegate = self
+            if let drawable = self.activeDrawable {
+                self.player.drawable = drawable
+            }
+            self.loadMedia(request: request, settings: settings, startTime: resumeAt)
+            self.startSeekWatchdog()
+        }
+    }
+
     func stop() {
+        guard !isStopped else { return }
+        isStopped = true
+        cancelSeekWatchdog()
         if duration > 10 && currentTime > 0 {
             onProgress?(currentTime, duration)
         }
+        onProgress = nil
+        onEnded = nil
         player.delegate = nil
-        player.stop()
         player.drawable = nil
+
+        // Stop off the main thread so a stalled network stream never blocks dismissing the player
+        let mediaPlayer = self.player
+        DispatchQueue.global(qos: .userInitiated).async {
+            mediaPlayer.stop()
+        }
     }
 
     func togglePlayPause() {
         if player.isPlaying {
             player.pause()
             isPlaying = false
+            isBuffering = false
+            isBufferStalled = false
+            cancelSeekWatchdog()
         } else {
             player.play()
             if playbackRate != 1.0 {
@@ -289,8 +368,21 @@ private final class VLCPlayerController: NSObject, ObservableObject {
 
     func seek(to seconds: Double) {
         let clamped = max(0, min(seconds, max(duration, seconds)))
-        player.time = VLCTime(int: Int32(clamped * 1000))
+        let safeMs = min(clamped * 1000.0, Double(Int32.max - 1000))
+        pendingSeekTarget = clamped
+        lastSeekTimestamp = Date()
         currentTime = clamped
+        isBufferStalled = false
+
+        let shouldShowBuffering = player.isPlaying || isPlaying
+        isBuffering = shouldShowBuffering
+        player.time = VLCTime(int: Int32(safeMs))
+
+        if shouldShowBuffering {
+            startSeekWatchdog()
+        } else {
+            cancelSeekWatchdog()
+        }
     }
 
     func skip(by delta: Double) {
@@ -324,7 +416,7 @@ private final class VLCPlayerController: NSObject, ObservableObject {
         }
     }
 
-    private func refreshTracks() {
+    func refreshTracks() {
         let audioIds = player.audioTrackIndexes.compactMap { ($0 as? NSNumber)?.int32Value }
         let audioNames = player.audioTrackNames.compactMap { $0 as? String }
         if !audioIds.isEmpty {
@@ -338,6 +430,23 @@ private final class VLCPlayerController: NSObject, ObservableObject {
             subtitleTracks = zip(subIds, subNames).map { TrackOption(id: $0, name: $1) }
             selectedSubtitleTrack = player.currentVideoSubTitleIndex
         }
+    }
+
+    private func startSeekWatchdog() {
+        cancelSeekWatchdog()
+        seekWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !self.isStopped, self.isBuffering, self.errorMessage == nil else { return }
+                self.isBufferStalled = true
+            }
+        }
+    }
+
+    private func cancelSeekWatchdog() {
+        seekWatchdogTask?.cancel()
+        seekWatchdogTask = nil
     }
 
     private static func embedBasicAuthIfNeeded(url: URL, headers: [String: String]) -> URL {
@@ -365,25 +474,40 @@ private final class VLCPlayerController: NSObject, ObservableObject {
 extension VLCPlayerController: VLCMediaPlayerDelegate {
     nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !self.isStopped else { return }
             switch self.player.state {
             case .playing:
                 self.isPlaying = true
                 self.isBuffering = false
+                self.isBufferStalled = false
+                self.cancelSeekWatchdog()
                 self.errorMessage = nil
-                self.refreshTracks()
-                if !self.didSeekInitialTime && self.pendingStartTime > 5 {
+                if !self.didRefreshTracksOnce {
+                    self.didRefreshTracksOnce = true
+                    self.refreshTracks()
+                }
+                if !self.didSeekInitialTime && self.pendingStartTime > 8 {
                     self.didSeekInitialTime = true
-                    self.seek(to: self.pendingStartTime)
+                    let pos = Double(self.player.time.intValue) / 1000.0
+                    if pos < 3 {
+                        self.seek(to: self.pendingStartTime)
+                    }
                 }
             case .paused:
                 self.isPlaying = false
                 self.isBuffering = false
+                self.isBufferStalled = false
+                self.cancelSeekWatchdog()
             case .buffering, .opening:
                 self.isBuffering = true
+                if self.seekWatchdogTask == nil {
+                    self.startSeekWatchdog()
+                }
             case .ended:
                 self.isPlaying = false
                 self.isBuffering = false
+                self.isBufferStalled = false
+                self.cancelSeekWatchdog()
                 if self.duration > 10 {
                     self.onProgress?(self.duration, self.duration)
                 }
@@ -391,6 +515,8 @@ extension VLCPlayerController: VLCMediaPlayerDelegate {
             case .error:
                 self.isPlaying = false
                 self.isBuffering = false
+                self.isBufferStalled = false
+                self.cancelSeekWatchdog()
                 self.errorMessage = "视频流加载失败，请检查网络、Token 是否过期，或尝试通过右上角菜单调用外部播放器。"
             default:
                 break
@@ -400,26 +526,109 @@ extension VLCPlayerController: VLCMediaPlayerDelegate {
 
     nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !self.isStopped else { return }
+            let now = Date()
+            guard now.timeIntervalSince(self.lastTimeUIUpdate) >= 0.25 else { return }
+
             let posMs = Double(self.player.time.intValue)
             let durMs = Double(self.player.media?.length.intValue ?? 0)
             let pos = max(0, posMs / 1000.0)
             let dur = max(0, durMs / 1000.0)
 
+            // Ignore stale frames emitted shortly after a large seek so the scrubber doesn't snap back
+            if let target = self.pendingSeekTarget {
+                let elapsedSinceSeek = now.timeIntervalSince(self.lastSeekTimestamp)
+                if elapsedSinceSeek < 0.8 && abs(pos - target) > 3.0 {
+                    return
+                }
+                self.pendingSeekTarget = nil
+            }
+
+            self.lastTimeUIUpdate = now
             self.currentTime = pos
             if dur > 0 {
                 self.duration = dur
             }
             self.isBuffering = false
+            self.isBufferStalled = false
+            self.cancelSeekWatchdog()
 
-            if self.audioTracks.isEmpty || self.subtitleTracks.isEmpty {
-                self.refreshTracks()
+            if !self.didSecondaryTrackRefresh && pos >= 2.0 {
+                self.didSecondaryTrackRefresh = true
+                if !self.didRefreshTracksOnce || self.audioTracks.isEmpty || self.subtitleTracks.isEmpty {
+                    self.didRefreshTracksOnce = true
+                    self.refreshTracks()
+                }
             }
 
             if self.duration > 10 && abs(pos - self.lastSavedTick) >= 5 {
                 self.lastSavedTick = pos
                 self.onProgress?(pos, self.duration)
             }
+        }
+    }
+}
+
+private final class TapCatchingUIView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.contains(point)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) else {
+            return nil
+        }
+        return self
+    }
+}
+
+private struct PlayerTapCatcherView: UIViewRepresentable {
+    let onSingleTap: () -> Void
+    let onDoubleTap: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSingleTap: onSingleTap, onDoubleTap: onDoubleTap)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = TapCatchingUIView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.alpha = 1.0
+        view.isUserInteractionEnabled = true
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap))
+        doubleTap.numberOfTapsRequired = 2
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+
+        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(singleTap)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onSingleTap = onSingleTap
+        context.coordinator.onDoubleTap = onDoubleTap
+    }
+
+    final class Coordinator: NSObject {
+        var onSingleTap: () -> Void
+        var onDoubleTap: () -> Void
+
+        init(onSingleTap: @escaping () -> Void, onDoubleTap: @escaping () -> Void) {
+            self.onSingleTap = onSingleTap
+            self.onDoubleTap = onDoubleTap
+        }
+
+        @objc func handleSingleTap() {
+            onSingleTap()
+        }
+
+        @objc func handleDoubleTap() {
+            onDoubleTap()
         }
     }
 }
@@ -479,39 +688,42 @@ private struct VLCFullPlayerView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
-                // Dedicated full-screen tap receiver above the video surface so center taps always toggle controls
-                Color.black.opacity(0.001)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
+                // Dedicated UIKit full-screen tap receiver (alpha = 1.0) so taps always toggle controls even during buffering
+                PlayerTapCatcherView(
+                    onSingleTap: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showControls.toggle()
+                        }
+                        if showControls {
+                            controller.refreshTracks()
+                            scheduleAutoHide()
+                        } else {
+                            hideWorkItem?.cancel()
+                        }
+                    },
+                    onDoubleTap: {
                         controller.togglePlayPause()
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showControls = true
                         }
                         scheduleAutoHide()
                     }
-                    .onTapGesture(count: 1) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControls.toggle()
-                        }
-                        if showControls {
-                            scheduleAutoHide()
-                        } else {
-                            hideWorkItem?.cancel()
-                        }
-                    }
+                )
+                .ignoresSafeArea()
 
                 if controller.isBuffering && controller.errorMessage == nil {
                     VStack(spacing: 12) {
                         ProgressView()
                             .controlSize(.large)
                             .tint(.white)
-                        Text("正在缓冲视频流...")
+                        Text(controller.isBufferStalled ? "缓冲较慢，可使用上方「重连」或切换外部播放器" : "正在缓冲视频流...")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.9))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .multilineTextAlignment(.center)
                     }
                     .padding(22)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .allowsHitTesting(false)
                 }
 
                 if let errorMessage = controller.errorMessage {
@@ -524,10 +736,17 @@ private struct VLCFullPlayerView: View {
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 420)
-                        Button("返回") {
-                            onDismiss()
+                        HStack(spacing: 12) {
+                            Button("重试") {
+                                controller.retryCurrentPosition()
+                                scheduleAutoHide()
+                            }
+                            .buttonStyle(.bordered)
+                            Button("返回") {
+                                onDismiss()
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
                     }
                     .padding(24)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -539,8 +758,31 @@ private struct VLCFullPlayerView: View {
                 }
             }
         }
+        .onChange(of: controller.isBuffering) { _, buffering in
+            if buffering {
+                hideWorkItem?.cancel()
+            } else if showControls {
+                scheduleAutoHide()
+            }
+        }
+        .onChange(of: controller.isBufferStalled) { _, stalled in
+            if stalled {
+                hideWorkItem?.cancel()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showControls = true
+                }
+            }
+        }
+        .onChange(of: controller.isPlaying) { _, playing in
+            if playing && showControls && !controller.isBuffering {
+                scheduleAutoHide()
+            } else if !playing {
+                hideWorkItem?.cancel()
+            }
+        }
         .onDisappear {
             hideWorkItem?.cancel()
+            isScrubbing = false
             controller.stop()
         }
     }
@@ -580,6 +822,19 @@ private struct VLCFullPlayerView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(.black.opacity(0.45), in: Capsule())
+                    }
+                    .tint(.white)
+                }
+
+                if controller.isBufferStalled {
+                    Button {
+                        controller.retryCurrentPosition()
+                    } label: {
+                        Label("重连", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(CineTheme.accent.opacity(0.85), in: Capsule())
                     }
                     .tint(.white)
                 }
@@ -758,7 +1013,7 @@ private struct VLCFullPlayerView: View {
                 .foregroundStyle(.white.opacity(0.85))
             }
             .padding(.horizontal, 28)
-            .padding(.bottom, 26)
+            .padding(.bottom, 34)
             .padding(.top, 16)
             .background(
                 LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
@@ -768,8 +1023,11 @@ private struct VLCFullPlayerView: View {
 
     private func scheduleAutoHide() {
         hideWorkItem?.cancel()
+        guard controller.isPlaying && !controller.isBuffering && !isScrubbing && controller.errorMessage == nil && !controller.isBufferStalled else {
+            return
+        }
         let item = DispatchWorkItem {
-            if controller.isPlaying && !isScrubbing {
+            if controller.isPlaying && !controller.isBuffering && !isScrubbing && controller.errorMessage == nil && !controller.isBufferStalled {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     showControls = false
                 }

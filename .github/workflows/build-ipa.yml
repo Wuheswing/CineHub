@@ -46,17 +46,57 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Inject optional GitHub Secrets into BundledDefaults.plist
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TMDB_API_BASE_URL: ${{ secrets.TMDB_API_BASE_URL }}
+          TMDB_IMAGE_BASE_URL: ${{ secrets.TMDB_IMAGE_BASE_URL }}
+          BAIDU_APP_KEY: ${{ secrets.BAIDU_APP_KEY }}
+          BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
+          BAIDU_ACCESS_TOKEN: ${{ secrets.BAIDU_ACCESS_TOKEN }}
+          BAIDU_REFRESH_TOKEN: ${{ secrets.BAIDU_REFRESH_TOKEN }}
+          BAIDU_ROOT_PATH: ${{ secrets.BAIDU_ROOT_PATH }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib
+          path = "Resources/BundledDefaults.plist"
+          with open(path, "rb") as f:
+              data = plistlib.load(f)
+          mapping = {
+              "TMDBAPIKey": "TMDB_API_KEY",
+              "TMDBAPIBaseURL": "TMDB_API_BASE_URL",
+              "TMDBImageBaseURL": "TMDB_IMAGE_BASE_URL",
+              "BaiduAppKey": "BAIDU_APP_KEY",
+              "BaiduAppSecret": "BAIDU_SECRET_KEY",
+              "BaiduAccessToken": "BAIDU_ACCESS_TOKEN",
+              "BaiduRefreshToken": "BAIDU_REFRESH_TOKEN",
+              "BaiduRootPath": "BAIDU_ROOT_PATH",
+          }
+          injected = []
+          for plist_key, env_key in mapping.items():
+              val = os.environ.get(env_key, "").strip()
+              if val:
+                  data[plist_key] = val
+                  injected.append(plist_key)
+          with open(path, "wb") as f:
+              plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+          print(f"Injected keys count: {len(injected)} ({', '.join(injected) if injected else 'none'})")
+          PY
+
       - name: Generate Xcode project
         run: |
           CORE="${{ github.event.inputs.player_core || 'vlc' }}"
           BUNDLE_ID="${{ github.event.inputs.bundle_id || 'com.cinehub.ipad' }}"
+          BUILD_NUM="${{ github.run_number }}"
           if [ "$CORE" = "lite" ]; then
             SPEC="project-lite.yml"
           else
             SPEC="project.yml"
           fi
-          echo "Using spec: $SPEC with bundle id: $BUNDLE_ID"
+          echo "Using spec: $SPEC with bundle id: $BUNDLE_ID, build number: $BUILD_NUM"
           sed -i '' "s|com.cinehub.ipad|${BUNDLE_ID}|g" "$SPEC"
+          sed -i '' "s|CFBundleVersion: \"1\"|CFBundleVersion: \"${BUILD_NUM}\"|g" "$SPEC"
+          sed -i '' "s|CURRENT_PROJECT_VERSION: \"1\"|CURRENT_PROJECT_VERSION: \"${BUILD_NUM}\"|g" "$SPEC"
           xcodegen generate --spec "$SPEC"
 
       - name: Resolve Swift Package dependencies

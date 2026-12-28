@@ -29,7 +29,7 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
     }
 
     func fetchUserInfo() async throws -> BaiduUserInfo {
-        let token = try requireAccessToken()
+        let token = try await ensureValidAccessToken()
         var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/nas")!
         components.queryItems = [
             URLQueryItem(name: "method", value: "uinfo"),
@@ -54,7 +54,7 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
         let limit = 1000
 
         while true {
-            let token = try requireAccessToken()
+            let token = try await ensureValidAccessToken()
             var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/file")!
             components.queryItems = [
                 URLQueryItem(name: "method", value: "list"),
@@ -142,7 +142,7 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
             page += 1
             await onProgress?("正在极速递归扫描百度网盘（第 \(page) 页）...", collected.count)
 
-            let token = try requireAccessToken()
+            let token = try await ensureValidAccessToken()
             var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")!
             components.queryItems = [
                 URLQueryItem(name: "method", value: "listall"),
@@ -199,6 +199,7 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
         episodeID: String?,
         startTime: Double
     ) async throws -> PlaybackRequest {
+        let token = try await ensureValidAccessToken()
         let resolvedFsId: Int64
         if let fsId {
             resolvedFsId = fsId
@@ -206,14 +207,21 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
             resolvedFsId = try await lookupFsId(for: path)
         }
 
-        let metas = try await fetchFileMetas(fsIds: [resolvedFsId])
+        async let metasTask = fetchFileMetas(fsIds: [resolvedFsId])
+        async let subtitlesTask = discoverExternalSubtitlesWithTimeout(
+            forVideoPath: path,
+            token: token,
+            timeoutSeconds: 2.5
+        )
+
+        let metas = try await metasTask
         guard let meta = metas.first, let rawDlink = meta.dlink, !rawDlink.isEmpty else {
             throw ProviderError.fileNotFound("未能获取百度网盘播放直链 (dlink)")
         }
 
-        let token = try requireAccessToken()
+        let latestToken = (try? await ensureValidAccessToken()) ?? token
         let separator = rawDlink.contains("?") ? "&" : "?"
-        let playableURLString = "\(rawDlink)\(separator)access_token=\(token)"
+        let playableURLString = "\(rawDlink)\(separator)access_token=\(latestToken)"
         guard let streamURL = URL(string: playableURLString) else {
             throw ProviderError.invalidURL(playableURLString)
         }
@@ -222,8 +230,8 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
             "User-Agent": Self.baiduStreamUserAgent
         ]
 
-        // Optionally discover matching external subtitles in the same folder
-        let externalSubtitles = await discoverExternalSubtitles(forVideoPath: path, token: token)
+        // Discover matching external subtitles concurrently with a soft timeout so playback opens fast
+        let externalSubtitles = await subtitlesTask
 
         return PlaybackRequest(
             title: title,
@@ -251,7 +259,7 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
     }
 
     private func fetchFileMetas(fsIds: [Int64]) async throws -> [BaiduFileMeta] {
-        let token = try requireAccessToken()
+        let token = try await ensureValidAccessToken()
         let fsIdsParam = "[\(fsIds.map(String.init).joined(separator: ","))]"
         var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")!
         components.queryItems = [
@@ -267,6 +275,25 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
             throw mapBaiduError(errno: decoded.errno, errmsg: decoded.errmsg)
         }
         return decoded.list ?? []
+    }
+
+    private func discoverExternalSubtitlesWithTimeout(
+        forVideoPath path: String,
+        token: String,
+        timeoutSeconds: Double = 2.5
+    ) async -> [ExternalSubtitle] {
+        await withTaskGroup(of: [ExternalSubtitle].self) { group in
+            group.addTask {
+                await self.discoverExternalSubtitles(forVideoPath: path, token: token)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                return []
+            }
+            let first = await group.next() ?? []
+            group.cancelAll()
+            return first
+        }
     }
 
     private func discoverExternalSubtitles(forVideoPath path: String, token: String) async -> [ExternalSubtitle] {
@@ -325,8 +352,9 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
            let errno = json["errno"] as? Int {
             // Auto backoff & retry on Baidu QPS rate limit (errno 31034 / 31066 / 429)
             if (errno == 31034 || errno == 31066) && rateLimitAttempt < 3 {
+                try Task.checkCancellation()
                 let delaySec = UInt64(1 << rateLimitAttempt)
-                try? await Task.sleep(nanoseconds: delaySec * 1_000_000_000)
+                try await Task.sleep(nanoseconds: delaySec * 1_000_000_000)
                 return try await performAuthorizedGET(
                     url: url,
                     allowRefreshRetry: allowRefreshRetry,
@@ -356,7 +384,8 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
 
     func refreshAccessToken() async throws -> String {
         let refreshToken = KeychainHelper.baiduRefreshToken(for: source.id)
-        let appSecret = KeychainHelper.baiduAppSecret(for: source.id)
+        let sourceSecret = KeychainHelper.baiduAppSecret(for: source.id)
+        let appSecret = sourceSecret.isEmpty ? KeychainHelper.globalBaiduAppSecret() : sourceSecret
         guard !refreshToken.isEmpty, !source.baiduAppKey.isEmpty, !appSecret.isEmpty else {
             throw ProviderError.unauthorized("缺少 Refresh Token 或 AppKey/SecretKey，请重新授权")
         }
@@ -378,17 +407,26 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
         KeychainHelper.saveBaiduCredentials(
             accessToken: newAccess,
             refreshToken: tokenResp.refreshToken,
+            appSecret: sourceSecret.isEmpty ? appSecret : nil,
             sourceID: source.id
         )
         return newAccess
     }
 
-    private func requireAccessToken() throws -> String {
+    private func ensureValidAccessToken() async throws -> String {
         let token = currentAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else {
-            throw ProviderError.unauthorized("尚未填入或获取百度网盘 Access Token")
+        if !token.isEmpty {
+            return token
         }
-        return token
+
+        let refreshToken = KeychainHelper.baiduRefreshToken(for: source.id)
+        let sourceSecret = KeychainHelper.baiduAppSecret(for: source.id)
+        let appSecret = sourceSecret.isEmpty ? KeychainHelper.globalBaiduAppSecret() : sourceSecret
+        if !refreshToken.isEmpty && !source.baiduAppKey.isEmpty && !appSecret.isEmpty {
+            return try await refreshAccessToken()
+        }
+
+        throw ProviderError.unauthorized("尚未填入或获取百度网盘 Access Token")
     }
 
     private func mapBaiduError(errno: Int, errmsg: String?) -> ProviderError {

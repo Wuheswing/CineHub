@@ -36,6 +36,8 @@ final class LibraryStore: ObservableObject {
         self.decoder = dec
 
         loadAll()
+        restoreFromKeychainVaultIfNeeded()
+        applyBundledDefaultsIfNeeded()
 
         if sources.isEmpty && items.isEmpty {
             loadDemoCatalog()
@@ -93,25 +95,109 @@ final class LibraryStore: ObservableObject {
     // MARK: - Source Management
 
     func addSource(_ source: MediaSource, webdavPassword: String? = nil, baiduAccessToken: String? = nil, baiduRefreshToken: String? = nil, baiduAppSecret: String? = nil) {
-        if let webdavPassword {
-            KeychainHelper.saveWebDAVPassword(webdavPassword, sourceID: source.id)
+        var resolvedSource = source
+        if resolvedSource.type == .baiduNetdisk {
+            let trimmedKey = resolvedSource.baiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                settings.defaultBaiduAppKey = trimmedKey
+                persistSettings()
+            } else if !settings.defaultBaiduAppKey.isEmpty {
+                resolvedSource.baiduAppKey = settings.defaultBaiduAppKey
+            }
+            if let baiduAppSecret, !baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                KeychainHelper.saveGlobalBaiduAppSecret(baiduAppSecret)
+            }
         }
-        if let baiduAccessToken, !baiduAccessToken.isEmpty {
-            KeychainHelper.saveBaiduCredentials(
+        if let webdavPassword {
+            KeychainHelper.saveWebDAVPassword(webdavPassword, sourceID: resolvedSource.id)
+        }
+        if resolvedSource.type == .baiduNetdisk {
+            saveBaiduCredentialsIfProvided(
                 accessToken: baiduAccessToken,
                 refreshToken: baiduRefreshToken,
                 appSecret: baiduAppSecret,
-                sourceID: source.id
+                sourceID: resolvedSource.id
             )
         }
-        sources.append(source)
+        sources.append(resolvedSource)
         persistSources()
+        syncKeychainVault()
+    }
+
+    func updateSourceCredentials(
+        _ source: MediaSource,
+        webdavPassword: String? = nil,
+        baiduAccessToken: String? = nil,
+        baiduRefreshToken: String? = nil,
+        baiduAppSecret: String? = nil
+    ) {
+        var resolvedSource = source
+        if resolvedSource.type == .baiduNetdisk {
+            let trimmedKey = resolvedSource.baiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                settings.defaultBaiduAppKey = trimmedKey
+                persistSettings()
+            } else if !settings.defaultBaiduAppKey.isEmpty {
+                resolvedSource.baiduAppKey = settings.defaultBaiduAppKey
+            }
+            if let baiduAppSecret, !baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                KeychainHelper.saveGlobalBaiduAppSecret(baiduAppSecret)
+            }
+        }
+
+        if let webdavPassword {
+            KeychainHelper.saveWebDAVPassword(webdavPassword, sourceID: resolvedSource.id)
+        }
+        if resolvedSource.type == .baiduNetdisk {
+            saveBaiduCredentialsIfProvided(
+                accessToken: baiduAccessToken,
+                refreshToken: baiduRefreshToken,
+                appSecret: baiduAppSecret,
+                sourceID: resolvedSource.id
+            )
+        }
+
+        if let idx = sources.firstIndex(where: { $0.id == resolvedSource.id }) {
+            sources[idx] = resolvedSource
+        } else {
+            sources.append(resolvedSource)
+        }
+        persistSources()
+        syncKeychainVault()
+    }
+
+    private func saveBaiduCredentialsIfProvided(
+        accessToken: String?,
+        refreshToken: String?,
+        appSecret: String?,
+        sourceID: UUID
+    ) {
+        let trimmedAccess = accessToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedRefresh = refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedSecret = appSecret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if !trimmedAccess.isEmpty {
+            KeychainHelper.saveBaiduCredentials(
+                accessToken: trimmedAccess,
+                refreshToken: trimmedRefresh.isEmpty ? nil : trimmedRefresh,
+                appSecret: trimmedSecret.isEmpty ? nil : trimmedSecret,
+                sourceID: sourceID
+            )
+        } else {
+            if !trimmedRefresh.isEmpty {
+                KeychainHelper.save(trimmedRefresh, forKey: "baidu_refresh_\(sourceID.uuidString)")
+            }
+            if !trimmedSecret.isEmpty {
+                KeychainHelper.save(trimmedSecret, forKey: "baidu_secret_\(sourceID.uuidString)")
+            }
+        }
     }
 
     func updateSource(_ source: MediaSource) {
         if let idx = sources.firstIndex(where: { $0.id == source.id }) {
             sources[idx] = source
             persistSources()
+            syncKeychainVault()
         }
     }
 
@@ -121,6 +207,7 @@ final class LibraryStore: ObservableObject {
         KeychainHelper.deleteCredentials(for: source.id)
         persistSources()
         persistItems()
+        syncKeychainVault()
     }
 
     func toggleLibraryFolder(_ folderPath: String, in source: MediaSource) {
@@ -522,6 +609,293 @@ final class LibraryStore: ObservableObject {
 
     func saveSettings() {
         persistSettings()
+        syncKeychainVault()
+    }
+
+    // MARK: - Keychain Vault, Bundled Defaults & Backup Migration
+
+    private static let backupCodePrefix = "cinehub-backup://"
+
+    func buildConfigBackup() -> CineHubConfigBackup {
+        let exportedSources: [ExportedSourceCredential] = sources
+            .filter { $0.type != .demo }
+            .map { source in
+                switch source.type {
+                case .webdav:
+                    let pwd = KeychainHelper.webDAVPassword(for: source.id)
+                    return ExportedSourceCredential(
+                        source: source,
+                        webdavPassword: pwd.isEmpty ? nil : pwd,
+                        baiduAccessToken: nil,
+                        baiduRefreshToken: nil,
+                        baiduAppSecret: nil
+                    )
+                case .baiduNetdisk:
+                    let access = KeychainHelper.baiduAccessToken(for: source.id)
+                    let refresh = KeychainHelper.baiduRefreshToken(for: source.id)
+                    let secret = KeychainHelper.baiduAppSecret(for: source.id)
+                    return ExportedSourceCredential(
+                        source: source,
+                        webdavPassword: nil,
+                        baiduAccessToken: access.isEmpty ? nil : access,
+                        baiduRefreshToken: refresh.isEmpty ? nil : refresh,
+                        baiduAppSecret: secret.isEmpty ? nil : secret
+                    )
+                case .demo:
+                    return ExportedSourceCredential(source: source)
+                }
+            }
+
+        let globalSecret = KeychainHelper.globalBaiduAppSecret()
+        return CineHubConfigBackup(
+            version: 1,
+            exportedAt: Date(),
+            settings: settings,
+            globalBaiduAppSecret: globalSecret.isEmpty ? nil : globalSecret,
+            sources: exportedSources
+        )
+    }
+
+    func syncKeychainVault() {
+        let backup = buildConfigBackup()
+        guard let data = try? encoder.encode(backup),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        KeychainHelper.saveConfigVault(json)
+    }
+
+    private func restoreFromKeychainVaultIfNeeded() {
+        let hasRealSources = sources.contains { $0.type != .demo }
+        let needsSettingsRestore = settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || settings.defaultBaiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !hasRealSources || needsSettingsRestore else { return }
+
+        guard let vaultJSON = KeychainHelper.readConfigVault(),
+              let vaultData = vaultJSON.data(using: .utf8),
+              let backup = try? decoder.decode(CineHubConfigBackup.self, from: vaultData) else {
+            return
+        }
+
+        var restoredAny = false
+
+        if settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !backup.settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.tmdbAPIKey = backup.settings.tmdbAPIKey
+            settings.tmdbAPIBaseURL = backup.settings.tmdbAPIBaseURL
+            settings.tmdbImageBaseURL = backup.settings.tmdbImageBaseURL
+            settings.tmdbLanguage = backup.settings.tmdbLanguage
+            restoredAny = true
+        }
+
+        if settings.defaultBaiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !backup.settings.defaultBaiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.defaultBaiduAppKey = backup.settings.defaultBaiduAppKey
+            restoredAny = true
+        }
+
+        if KeychainHelper.globalBaiduAppSecret().isEmpty,
+           let secret = backup.globalBaiduAppSecret, !secret.isEmpty {
+            KeychainHelper.saveGlobalBaiduAppSecret(secret)
+            restoredAny = true
+        }
+
+        if !hasRealSources && !backup.sources.isEmpty {
+            settings.hardwareDecode = backup.settings.hardwareDecode
+            settings.autoPlayNextEpisode = backup.settings.autoPlayNextEpisode
+            settings.defaultPlaybackRate = backup.settings.defaultPlaybackRate
+            settings.startupBufferSeconds = backup.settings.startupBufferSeconds
+            settings.scanMaxDepth = backup.settings.scanMaxDepth
+
+            for entry in backup.sources where entry.source.type != .demo {
+                if !sources.contains(where: { $0.id == entry.source.id }) {
+                    sources.append(entry.source)
+                }
+                restoreSourceCredentials(entry)
+                restoredAny = true
+            }
+        }
+
+        if restoredAny {
+            persistSettings()
+            persistSources()
+        }
+    }
+
+    private func applyBundledDefaultsIfNeeded() {
+        var didChangeSettings = false
+        var didChangeSources = false
+
+        let bundledTMDBKey = BundledDefaults.tmdbAPIKey
+        if settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !bundledTMDBKey.isEmpty {
+            settings.tmdbAPIKey = bundledTMDBKey
+            didChangeSettings = true
+        }
+
+        let bundledTMDBAPI = BundledDefaults.tmdbAPIBaseURL
+        if !bundledTMDBAPI.isEmpty && settings.cleanTMDBAPIBaseURL == "https://api.themoviedb.org/3" {
+            settings.tmdbAPIBaseURL = bundledTMDBAPI
+            didChangeSettings = true
+        }
+
+        let bundledTMDBImg = BundledDefaults.tmdbImageBaseURL
+        if !bundledTMDBImg.isEmpty && settings.cleanTMDBImageBaseURL == "https://image.tmdb.org/t/p" {
+            settings.tmdbImageBaseURL = bundledTMDBImg
+            didChangeSettings = true
+        }
+
+        let bundledBaiduKey = BundledDefaults.baiduAppKey
+        if settings.defaultBaiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !bundledBaiduKey.isEmpty {
+            settings.defaultBaiduAppKey = bundledBaiduKey
+            didChangeSettings = true
+        }
+
+        let bundledBaiduSecret = BundledDefaults.baiduAppSecret
+        if KeychainHelper.globalBaiduAppSecret().isEmpty, !bundledBaiduSecret.isEmpty {
+            KeychainHelper.saveGlobalBaiduAppSecret(bundledBaiduSecret)
+        }
+
+        let hasBaiduSource = sources.contains { $0.type == .baiduNetdisk }
+        let bundledAccess = BundledDefaults.baiduAccessToken
+        let bundledRefresh = BundledDefaults.baiduRefreshToken
+        let canSeedBaiduSource = !bundledAccess.isEmpty
+            || (!bundledRefresh.isEmpty && !bundledBaiduKey.isEmpty && !bundledBaiduSecret.isEmpty)
+
+        if !hasBaiduSource && canSeedBaiduSource {
+            let root = BundledDefaults.baiduRootPath.isEmpty ? "/" : BundledDefaults.baiduRootPath
+            let source = MediaSource(
+                name: "我的百度网盘",
+                type: .baiduNetdisk,
+                baseURL: "https://pan.baidu.com",
+                rootPath: root,
+                baiduAppKey: bundledBaiduKey.isEmpty ? settings.defaultBaiduAppKey : bundledBaiduKey,
+                baiduRedirectURI: "cinehub://baidu-oauth"
+            )
+            saveBaiduCredentialsIfProvided(
+                accessToken: bundledAccess,
+                refreshToken: bundledRefresh,
+                appSecret: bundledBaiduSecret,
+                sourceID: source.id
+            )
+            sources.append(source)
+            didChangeSources = true
+        }
+
+        if didChangeSettings { persistSettings() }
+        if didChangeSources { persistSources() }
+        if didChangeSettings || didChangeSources { syncKeychainVault() }
+    }
+
+    private func restoreSourceCredentials(_ entry: ExportedSourceCredential) {
+        switch entry.source.type {
+        case .webdav:
+            if let pwd = entry.webdavPassword {
+                KeychainHelper.saveWebDAVPassword(pwd, sourceID: entry.source.id)
+            }
+        case .baiduNetdisk:
+            saveBaiduCredentialsIfProvided(
+                accessToken: entry.baiduAccessToken,
+                refreshToken: entry.baiduRefreshToken,
+                appSecret: entry.baiduAppSecret,
+                sourceID: entry.source.id
+            )
+        case .demo:
+            break
+        }
+    }
+
+    func exportConfigBackupData() throws -> Data {
+        try encoder.encode(buildConfigBackup())
+    }
+
+    func exportConfigBackupCode() throws -> String {
+        let data = try exportConfigBackupData()
+        return Self.backupCodePrefix + data.base64EncodedString()
+    }
+
+    @discardableResult
+    func importConfigBackup(fromText rawText: String) throws -> String {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ProviderError.parsingFailed("备份内容为空")
+        }
+
+        let payloadData: Data
+        if trimmed.hasPrefix(Self.backupCodePrefix) {
+            let base64 = String(trimmed.dropFirst(Self.backupCodePrefix.count))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .joined()
+            guard let decoded = Data(base64Encoded: base64) else {
+                throw ProviderError.parsingFailed("备份码格式无效，请确认完整复制")
+            }
+            payloadData = decoded
+        } else if let directData = trimmed.data(using: .utf8) {
+            payloadData = directData
+        } else {
+            throw ProviderError.parsingFailed("无法识别的备份文本")
+        }
+
+        return try importConfigBackup(from: payloadData)
+    }
+
+    @discardableResult
+    func importConfigBackup(from data: Data) throws -> String {
+        let backup: CineHubConfigBackup
+        do {
+            backup = try decoder.decode(CineHubConfigBackup.self, from: data)
+        } catch {
+            throw ProviderError.parsingFailed("无法解析备份文件（请确认是 CineHub 导出的 JSON 或备份码）")
+        }
+
+        guard backup.version >= 1 else {
+            throw ProviderError.parsingFailed("不支持的备份版本：\(backup.version)")
+        }
+
+        let incoming = backup.settings
+        if !incoming.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.tmdbAPIKey = incoming.tmdbAPIKey
+        }
+        if !incoming.tmdbAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.tmdbAPIBaseURL = incoming.tmdbAPIBaseURL
+        }
+        if !incoming.tmdbImageBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.tmdbImageBaseURL = incoming.tmdbImageBaseURL
+        }
+        if !incoming.tmdbLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.tmdbLanguage = incoming.tmdbLanguage
+        }
+        if !incoming.defaultBaiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.defaultBaiduAppKey = incoming.defaultBaiduAppKey
+        }
+        settings.hardwareDecode = incoming.hardwareDecode
+        settings.autoPlayNextEpisode = incoming.autoPlayNextEpisode
+        settings.defaultPlaybackRate = incoming.defaultPlaybackRate
+        settings.startupBufferSeconds = incoming.startupBufferSeconds
+        settings.scanMaxDepth = incoming.scanMaxDepth
+
+        if let secret = backup.globalBaiduAppSecret,
+           !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            KeychainHelper.saveGlobalBaiduAppSecret(secret)
+        }
+
+        var restoredSourceCount = 0
+        for entry in backup.sources where entry.source.type != .demo {
+            if let existingIdx = sources.firstIndex(where: { $0.id == entry.source.id }) {
+                sources[existingIdx] = entry.source
+            } else {
+                sources.append(entry.source)
+            }
+            restoreSourceCredentials(entry)
+            restoredSourceCount += 1
+        }
+
+        persistSettings()
+        persistSources()
+        syncKeychainVault()
+
+        let tmdbStatus = settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未包含" : "已恢复"
+        let baiduStatus = settings.defaultBaiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未包含" : "已恢复"
+        return "配置恢复成功：TMDB API \(tmdbStatus)，百度默认 AppKey \(baiduStatus)，媒体源 \(restoredSourceCount) 个。"
     }
 
     func clearPosterLibrary() {

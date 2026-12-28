@@ -4,6 +4,8 @@ struct AddSourceSheet: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
 
+    let editingSource: MediaSource?
+
     @State private var selectedType: SourceType = .webdav
 
     // WebDAV
@@ -22,10 +24,15 @@ struct AddSourceSheet: View {
     @State private var baiduRedirectURI = "cinehub://baidu-oauth"
     @State private var baiduRootPath = "/"
 
+    @State private var didPrefill = false
     @State private var isTesting = false
     @State private var isAuthorizing = false
     @State private var statusFeedback: String?
     @State private var statusIsError = false
+
+    init(editingSource: MediaSource? = nil) {
+        self.editingSource = editingSource
+    }
 
     enum BaiduAuthMode: String, CaseIterable, Identifiable {
         case directToken = "填入 Token"
@@ -42,6 +49,7 @@ struct AddSourceSheet: View {
                         Text("百度网盘 (官方直连)").tag(SourceType.baiduNetdisk)
                     }
                     .pickerStyle(.segmented)
+                    .disabled(editingSource != nil)
                 }
 
                 if selectedType == .webdav {
@@ -78,8 +86,11 @@ struct AddSourceSheet: View {
                     .disabled(isTesting || !canSave)
                 }
             }
-            .navigationTitle("添加媒体源")
+            .navigationTitle(editingSource == nil ? "添加媒体源" : "编辑 / 重新授权媒体源")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                prefillIfNeeded()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -201,12 +212,49 @@ struct AddSourceSheet: View {
         if selectedType == .webdav {
             return !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         } else {
-            return !baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasAccess = !baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let canRefresh = !baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !baiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasAccess || canRefresh
+        }
+    }
+
+    private func prefillIfNeeded() {
+        guard !didPrefill else { return }
+        didPrefill = true
+
+        if let existing = editingSource {
+            selectedType = existing.type
+            name = existing.name
+            if existing.type == .webdav {
+                baseURL = existing.baseURL
+                rootPath = existing.rootPath.isEmpty ? "/" : existing.rootPath
+                username = existing.username
+                password = KeychainHelper.webDAVPassword(for: existing.id)
+            } else if existing.type == .baiduNetdisk {
+                baiduRootPath = existing.rootPath.isEmpty ? "/" : existing.rootPath
+                let storedKey = existing.baiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                baiduAppKey = storedKey.isEmpty ? store.settings.defaultBaiduAppKey : storedKey
+                let storedSecret = KeychainHelper.baiduAppSecret(for: existing.id)
+                baiduAppSecret = storedSecret.isEmpty ? KeychainHelper.globalBaiduAppSecret() : storedSecret
+                baiduRedirectURI = existing.baiduRedirectURI.isEmpty ? "cinehub://baidu-oauth" : existing.baiduRedirectURI
+                baiduAccessToken = KeychainHelper.baiduAccessToken(for: existing.id)
+                baiduRefreshToken = KeychainHelper.baiduRefreshToken(for: existing.id)
+            }
+        } else {
+            baiduAppKey = store.settings.defaultBaiduAppKey
+            baiduAppSecret = KeychainHelper.globalBaiduAppSecret()
         }
     }
 
     private func buildDraftSource(id: UUID = UUID()) -> MediaSource {
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingFolders = editingSource?.libraryFolders ?? []
+        let existingCreatedAt = editingSource?.createdAt ?? Date()
+        let existingSyncedAt = editingSource?.lastSyncedAt
+        let existingBaiduUser = editingSource?.baiduUserName ?? ""
+
         if selectedType == .webdav {
             return MediaSource(
                 id: id,
@@ -214,7 +262,10 @@ struct AddSourceSheet: View {
                 type: .webdav,
                 baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
                 rootPath: rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : rootPath.trimmingCharacters(in: .whitespacesAndNewlines),
-                username: username.trimmingCharacters(in: .whitespacesAndNewlines)
+                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                libraryFolders: existingFolders,
+                createdAt: existingCreatedAt,
+                lastSyncedAt: existingSyncedAt
             )
         } else {
             return MediaSource(
@@ -224,7 +275,11 @@ struct AddSourceSheet: View {
                 baseURL: "https://pan.baidu.com",
                 rootPath: baiduRootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : baiduRootPath.trimmingCharacters(in: .whitespacesAndNewlines),
                 baiduAppKey: baiduAppKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                baiduRedirectURI: baiduRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines)
+                baiduRedirectURI: baiduRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "cinehub://baidu-oauth" : baiduRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines),
+                baiduUserName: existingBaiduUser,
+                libraryFolders: existingFolders,
+                createdAt: existingCreatedAt,
+                lastSyncedAt: existingSyncedAt
             )
         }
     }
@@ -257,10 +312,13 @@ struct AddSourceSheet: View {
         let tempID = UUID()
         let draft = buildDraftSource(id: tempID)
         if selectedType == .baiduNetdisk {
+            let trimmedAccess = baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedRefresh = baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedSecret = baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
             KeychainHelper.saveBaiduCredentials(
-                accessToken: baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                refreshToken: baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                appSecret: baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines),
+                accessToken: trimmedAccess,
+                refreshToken: trimmedRefresh.isEmpty ? nil : trimmedRefresh,
+                appSecret: trimmedSecret.isEmpty ? nil : trimmedSecret,
                 sourceID: tempID
             )
         }
@@ -288,16 +346,29 @@ struct AddSourceSheet: View {
     }
 
     private func saveSource() {
-        let source = buildDraftSource()
-        if selectedType == .webdav {
-            store.addSource(source, webdavPassword: password)
+        let source = buildDraftSource(id: editingSource?.id ?? UUID())
+        if let _ = editingSource {
+            if selectedType == .webdav {
+                store.updateSourceCredentials(source, webdavPassword: password)
+            } else {
+                store.updateSourceCredentials(
+                    source,
+                    baiduAccessToken: baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    baiduRefreshToken: baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    baiduAppSecret: baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
         } else {
-            store.addSource(
-                source,
-                baiduAccessToken: baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                baiduRefreshToken: baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                baiduAppSecret: baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
+            if selectedType == .webdav {
+                store.addSource(source, webdavPassword: password)
+            } else {
+                store.addSource(
+                    source,
+                    baiduAccessToken: baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    baiduRefreshToken: baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    baiduAppSecret: baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
         }
         dismiss()
     }

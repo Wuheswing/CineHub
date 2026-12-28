@@ -96,4 +96,27 @@ enum KeychainHelper {
         delete(forKey: "baidu_refresh_\(sourceID.uuidString)")
         delete(forKey: "baidu_secret_\(sourceID.uuidString)")
     }
+
+    // MARK: - Global Defaults & Persistent Config Vault
+
+    static func saveGlobalBaiduAppSecret(_ secret: String) {
+        let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            delete(forKey: "global_baidu_app_secret")
+        } else {
+            save(trimmed, forKey: "global_baidu_app_secret")
+        }
+    }
+
+    static func globalBaiduAppSecret() -> String {
+        read(forKey: "global_baidu_app_secret") ?? ""
+    }
+
+    static func saveConfigVault(_ jsonString: String) {
+        save(jsonString, forKey: "cinehub_config_vault_v1")
+    }
+
+    static func readConfigVault() -> String? {
+        read(forKey: "cinehub_config_vault_v1")
+    }
 }

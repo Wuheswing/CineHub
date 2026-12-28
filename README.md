@@ -19,7 +19,11 @@
   - 默认集成 **KSPlayer**（FFmpeg `KSMEPlayer` + 原生 `KSAVPlayer` 双核），原生硬解 MKV / HDR / 多音轨 / ASS 字幕
   - 同时提供 **Lite 轻量版**（纯原生 `AVPlayer`，打包速度极快）
   - 播放界面右上角支持一键唤起 iPad 上的 **Infuse / VLC / SenPlayer / Fileball**
-- **系统级安全存储**：WebDAV 密码与百度网盘 Token 均加密存储在 iPadOS Keychain 钥匙串中。
+- **配置自动保留与一键迁移**：
+  - 同签名证书卸载重装或覆盖升级时，TMDB API Key、百度网盘默认凭据及媒体源配置自动从 iPadOS Keychain 保险箱无感恢复
+  - 更换签名证书、重签工具或设备时，可在「设置 → 配置备份与跨版本迁移」一键导出/导入备份文件或剪贴板备份码
+  - 支持在 GitHub Actions 中配置可选 Repository Secrets 预置私有凭据（打包时自动注入）
+- **系统级安全存储**：WebDAV 密码、百度网盘 Token 及 SecretKey 均加密存储在 iPadOS Keychain 钥匙串中。
 
 ---
 
@@ -37,6 +41,12 @@
    - `bundle_id`：可保持默认 `com.cinehub.ipad`，或改为你自己的 Bundle ID。
 3. 构建完成后，在底部 **Artifacts** 下载 `CineHub-ksplayer-unsigned-ipa.zip`，解压得到 `.ipa` 文件。
 4. 使用 **巨魔商店（TrollStore）**、**SideStore**、**AltStore**、**全能签 / 轻松签** 或 **Sideloadly** 签名安装到你的 iPad。
+
+> **免重填更新提示（可选 GitHub Secrets）**：如果你使用自己的 **Private（私有）GitHub 仓库** 自动打包，可在仓库 **Settings → Secrets and variables → Actions** 中按需添加以下 Secrets，打包时会自动注入 App 作为默认值：
+> - `TMDB_API_KEY`、`TMDB_API_BASE_URL`、`TMDB_IMAGE_BASE_URL`
+> - `BAIDU_APP_KEY`、`BAIDU_SECRET_KEY`、`BAIDU_ACCESS_TOKEN`、`BAIDU_REFRESH_TOKEN`、`BAIDU_ROOT_PATH`
+>
+> **安全提醒**：若配置了上述 Secrets，请务必保持仓库为 **Private 私有仓库**，避免公开仓库的 Actions 构建产物被他人下载获取个人凭据。同时每次打包构建号 `CFBundleVersion` 会按运行次数自动递增，支持同签名直接覆盖升级。
 
 ### 方式二：在 Mac 上用 Xcode 直接编译安装到 iPad
 
@@ -68,8 +78,12 @@ open CineHub.xcodeproj
    - 点击「浏览文件并选目录刮削」，进入电影或剧集目录，点击右上角 **「加入海报墙并刮削」**。
 4. **直连百度网盘**：
    - 进入 **文件源 -> 右上角 `+`** -> 选择 **百度网盘**。
-   - 可选择直接填入已有 `Access Token`，或在 [百度网盘开放平台](https://pan.baidu.com/union) 创建应用（回调地址填写 `cinehub://baidu-oauth`），在 App 内填入 `AppKey` 与 `SecretKey` 一键网页授权登录。
+   - 可选择直接填入已有 `Access Token`，或在 [百度网盘开放平台](https://pan.baidu.com/union) 创建应用（回调地址填写 `cinehub://baidu-oauth`），在 App 内填入 `AppKey` 与 `SecretKey` 一键网页授权登录（已保存的默认凭据会自动预填，后续也可在片源卡片右上角点击「编辑 / 重新授权」）。
    - 注：百度网盘原画流畅度受账号 SVIP 限速策略影响。
+
+5. **跨版本更新保留配置（无需每次重填 API Key）**：
+   - **同证书覆盖升级 / 重装**：App 会自动在 iPadOS Keychain 保险箱中同步加密备份 TMDB、百度网盘和 WebDAV 配置，重装启动后自动恢复。
+   - **跨证书 / 跨设备迁移**：进入 **设置 → 配置备份与跨版本迁移**，可一键导出 `CineHub-Config-Backup.json` 到 iCloud / 文件，或复制 `cinehub-backup://` 备份码，在新装 App 中一键导入恢复。
 
 ---
 
