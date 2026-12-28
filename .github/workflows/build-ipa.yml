@@ -46,8 +46,14 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (prebuilt binary)
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+          XG_BIN=$(find /tmp/xcodegen_pkg -type f -name xcodegen | head -n 1)
+          chmod +x "$XG_BIN"
+          echo "$(dirname "$XG_BIN")" >> "$GITHUB_PATH"
+          "$XG_BIN" --version
 
       - name: Inject optional GitHub Secrets into BundledDefaults.plist
         env:
