@@ -229,10 +229,9 @@ struct SettingsView: View {
         }
     }
 
-    private func handleImportBackupFile(_ result: Result<[URL], Error>) {
+    private func handleImportBackupFile(_ result: Result<URL, Error>) {
         switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
+        case .success(let url):
             let didAccess = url.startAccessingSecurityScopedResource()
             defer {
                 if didAccess {
