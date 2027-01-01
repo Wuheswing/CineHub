@@ -97,10 +97,12 @@ struct SettingsView: View {
                     value: $store.settings.scanMaxDepth,
                     in: 1...20
                 )
+
+                Toggle("合并同系列电影与多季剧集", isOn: $store.settings.mergeSeriesItems)
             } header: {
                 Text("TMDB 海报墙刮削设置")
             } footer: {
-                Text("前往 themoviedb.org 免费申请 API Key 填入即可自动刮削中文海报、评分、简介与分集信息。国内网络环境可替换上方 API/图片反代域名。")
+                Text("开启合并后，同系列多部电影（如《流浪地球》1/2、《指环王》1~3）与多季剧集将只显示一个主目录，点进详情页即可按部/季选择。国内网络环境可替换上方 API/图片反代域名。")
             }
 
             Section {
@@ -174,7 +176,7 @@ struct SettingsView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(CineTheme.bgPrimary.ignoresSafeArea())
+        .background(CineLiquidBackground())
         .navigationTitle("设置")
         .onAppear {
             if !didLoadSecret {

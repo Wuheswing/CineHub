@@ -152,8 +152,35 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var addedAt: Date
     var isFavorite: Bool = false
 
+    // Optional TMDB collection metadata (for grouping movie sequels into one master entry)
+    var collectionID: Int? = nil
+    var collectionName: String? = nil
+    var collectionPosterURL: String? = nil
+    var collectionBackdropURL: String? = nil
+
+    // Runtime-only aggregated movie installments (populated on displayItems, never persisted on raw items)
+    var seriesInstallments: [MediaItem]? = nil
+
     // Optional direct URL for demo/public items
     var directStreamURL: String?
+
+    var isMovieSeries: Bool {
+        type == .movie && (seriesInstallments?.count ?? 0) > 1
+    }
+
+    var installmentCount: Int {
+        seriesInstallments?.count ?? 1
+    }
+
+    var yearSpanText: String? {
+        if isMovieSeries, let list = seriesInstallments {
+            let years = list.compactMap(\.year)
+            if let minY = years.min(), let maxY = years.max() {
+                return minY == maxY ? "\(minY)" : "\(minY)–\(maxY)"
+            }
+        }
+        return year.map(String.init)
+    }
 
     var sortedEpisodes: [EpisodeItem] {
         episodes.sorted { lhs, rhs in
@@ -287,6 +314,7 @@ struct AppSettings: Codable, Hashable {
     var startupBufferSeconds: Double = 2.0
     var maxBufferDuration: Double = 60.0
     var scanMaxDepth: Int = 10
+    var mergeSeriesItems: Bool = true
 
     init(
         tmdbAPIKey: String = "",
@@ -300,7 +328,8 @@ struct AppSettings: Codable, Hashable {
         defaultPlaybackRate: Double = 1.0,
         startupBufferSeconds: Double = 2.0,
         maxBufferDuration: Double = 60.0,
-        scanMaxDepth: Int = 10
+        scanMaxDepth: Int = 10,
+        mergeSeriesItems: Bool = true
     ) {
         self.tmdbAPIKey = tmdbAPIKey
         self.tmdbAPIBaseURL = tmdbAPIBaseURL
@@ -314,6 +343,7 @@ struct AppSettings: Codable, Hashable {
         self.startupBufferSeconds = startupBufferSeconds
         self.maxBufferDuration = maxBufferDuration
         self.scanMaxDepth = scanMaxDepth
+        self.mergeSeriesItems = mergeSeriesItems
     }
 
     init(from decoder: Decoder) throws {
@@ -330,6 +360,7 @@ struct AppSettings: Codable, Hashable {
         self.startupBufferSeconds = try container.decodeIfPresent(Double.self, forKey: .startupBufferSeconds) ?? 2.0
         self.maxBufferDuration = try container.decodeIfPresent(Double.self, forKey: .maxBufferDuration) ?? 60.0
         self.scanMaxDepth = try container.decodeIfPresent(Int.self, forKey: .scanMaxDepth) ?? 10
+        self.mergeSeriesItems = try container.decodeIfPresent(Bool.self, forKey: .mergeSeriesItems) ?? true
     }
 
     var cleanTMDBAPIBaseURL: String {

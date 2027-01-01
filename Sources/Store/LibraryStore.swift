@@ -5,7 +5,12 @@ import UIKit
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published var sources: [MediaSource] = []
-    @Published var items: [MediaItem] = []
+    @Published var items: [MediaItem] = [] {
+        didSet {
+            rebuildDisplayItems()
+        }
+    }
+    @Published private(set) var displayItems: [MediaItem] = []
     @Published var progressMap: [String: PlaybackProgress] = [:]
     @Published var settings: AppSettings = AppSettings()
 
@@ -38,31 +43,105 @@ final class LibraryStore: ObservableObject {
         loadAll()
         restoreFromKeychainVaultIfNeeded()
         applyBundledDefaultsIfNeeded()
+        consolidateTVSeriesIfNeeded()
 
         if sources.isEmpty && items.isEmpty {
             loadDemoCatalog()
         }
+        rebuildDisplayItems()
     }
 
     // MARK: - Derived Collections
 
     var movies: [MediaItem] {
-        items.filter { $0.type == .movie }
+        displayItems.filter { $0.type == .movie }
             .sorted { $0.addedAt > $1.addedAt }
     }
 
     var tvShows: [MediaItem] {
-        items.filter { $0.type == .tvShow }
+        displayItems.filter { $0.type == .tvShow }
             .sorted { $0.addedAt > $1.addedAt }
     }
 
     var favorites: [MediaItem] {
-        items.filter(\.isFavorite)
+        displayItems.filter(\.isFavorite)
             .sorted { $0.addedAt > $1.addedAt }
     }
 
     var recentlyAdded: [MediaItem] {
-        items.sorted { $0.addedAt > $1.addedAt }
+        displayItems.sorted { $0.addedAt > $1.addedAt }
+    }
+
+    func rebuildDisplayItems() {
+        displayItems = MediaSeriesGrouping.buildDisplayItems(
+            from: items,
+            mergeEnabled: settings.mergeSeriesItems
+        )
+    }
+
+    func resolvedItem(for item: MediaItem) -> MediaItem {
+        if let displayed = displayItems.first(where: { $0.id == item.id }) {
+            return displayed
+        }
+        if let raw = items.first(where: { $0.id == item.id }) {
+            return raw
+        }
+        return item
+    }
+
+    func displayProgress(for item: MediaItem) -> PlaybackProgress? {
+        if item.isMovieSeries, let installments = item.seriesInstallments {
+            return installments
+                .compactMap { progressMap[$0.id] }
+                .filter { !$0.isCompleted && $0.positionSeconds >= 5 }
+                .max(by: { $0.updatedAt < $1.updatedAt })
+        }
+        if item.type == .tvShow {
+            return nextEpisodeToPlay(for: item).flatMap { progressMap[$0.id] }
+        }
+        return progressMap[item.id]
+    }
+
+    func nextInstallmentToPlay(for seriesItem: MediaItem) -> MediaItem? {
+        guard let installments = seriesItem.seriesInstallments, !installments.isEmpty else {
+            return seriesItem
+        }
+        if let latestInProgress = installments
+            .compactMap({ movie -> (MediaItem, Date)? in
+                guard let prog = progressMap[movie.id], !prog.isCompleted, prog.positionSeconds >= 5 else {
+                    return nil
+                }
+                return (movie, prog.updatedAt)
+            })
+            .max(by: { $0.1 < $1.1 })?.0 {
+            return latestInProgress
+        }
+        if let firstUnfinished = installments.first(where: { progressMap[$0.id]?.isCompleted != true }) {
+            return firstUnfinished
+        }
+        return installments.first
+    }
+
+    private func consolidateTVSeriesIfNeeded() {
+        let result = MediaSeriesGrouping.consolidateTVShows(in: items)
+        guard result.didChange else { return }
+
+        items = result.items
+
+        var remappedProgress = false
+        var updatedProgress = progressMap
+        for (key, var prog) in updatedProgress {
+            if let newItemID = result.idRemap[prog.mediaItemID] {
+                prog.mediaItemID = newItemID
+                updatedProgress[key] = prog
+                remappedProgress = true
+            }
+        }
+        if remappedProgress {
+            progressMap = updatedProgress
+            persistProgress()
+        }
+        persistItems()
     }
 
     var continueWatching: [(item: MediaItem, episode: EpisodeItem?, progress: PlaybackProgress)] {
@@ -322,12 +401,13 @@ final class LibraryStore: ObservableObject {
                 let parsed = MediaFilenameParser.parse(filePath: file.path)
 
                 if parsed.mediaType == .tvShow {
-                    let scraped = await tmdb.scrapeTVShow(title: parsed.cleanTitle, year: parsed.year)
+                    let tvSig = MediaSeriesGrouping.extractTVSeriesSignature(title: parsed.cleanTitle)
+                    let scraped = await tmdb.scrapeTVShow(title: tvSig.cleanTitle, year: parsed.year)
                     let showKey: String
                     if let tmdbID = scraped?.tmdbID {
                         showKey = "tv_tmdb_\(tmdbID)"
                     } else {
-                        showKey = "tv_\(source.id.uuidString)_\(parsed.cleanTitle.lowercased())"
+                        showKey = "tv_\(source.id.uuidString)_\(tvSig.canonicalKey.isEmpty ? tvSig.cleanTitle.lowercased() : tvSig.canonicalKey)"
                     }
 
                     let seasonNum = parsed.seasonNumber ?? 1
@@ -381,7 +461,7 @@ final class LibraryStore: ObservableObject {
                         let newShow = MediaItem(
                             id: showKey,
                             type: .tvShow,
-                            title: scraped?.title ?? parsed.cleanTitle,
+                            title: MediaSeriesGrouping.extractTVSeriesSignature(title: scraped?.title ?? tvSig.cleanTitle).cleanTitle,
                             originalTitle: scraped?.originalTitle,
                             overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中检查 TMDB API Key 或网络代理后重新刮削。",
                             year: scraped?.year ?? parsed.year,
@@ -427,7 +507,11 @@ final class LibraryStore: ObservableObject {
                         fileSize: file.size,
                         qualityTags: parsed.qualityTags,
                         episodes: [],
-                        addedAt: Date()
+                        addedAt: Date(),
+                        collectionID: scraped?.collectionID,
+                        collectionName: scraped?.collectionName,
+                        collectionPosterURL: scraped?.collectionPosterURL,
+                        collectionBackdropURL: scraped?.collectionBackdropURL
                     )
 
                     if let existingIdx = mergedItems.firstIndex(where: { $0.id == movieID }) {
@@ -443,8 +527,9 @@ final class LibraryStore: ObservableObject {
                 }
             }
 
-            // Final flush
+            // Final flush & consolidate multi-season/multi-part TV shows
             flushIncremental()
+            consolidateTVSeriesIfNeeded()
 
             // Record scanned folder on the source
             var updatedSource = source
@@ -475,6 +560,12 @@ final class LibraryStore: ObservableObject {
     // MARK: - Playback Preparation
 
     func play(item: MediaItem, episode: EpisodeItem? = nil) async {
+        if item.isMovieSeries {
+            guard let targetMovie = nextInstallmentToPlay(for: item) else { return }
+            await play(item: targetMovie, episode: nil)
+            return
+        }
+
         let targetEpisode = episode ?? (item.type == .tvShow ? nextEpisodeToPlay(for: item) : nil)
         let mediaKey = targetEpisode?.id ?? item.id
         let savedPos = progressMap[mediaKey]?.isCompleted == true ? 0 : (progressMap[mediaKey]?.positionSeconds ?? 0)
@@ -597,17 +688,37 @@ final class LibraryStore: ObservableObject {
     }
 
     func toggleFavorite(for itemID: String) {
+        if let series = displayItems.first(where: { $0.id == itemID }),
+           series.isMovieSeries,
+           let installments = series.seriesInstallments {
+            let targetIDs = Set(installments.map(\.id))
+            let newState = !installments.contains(where: \.isFavorite)
+            var changed = false
+            for idx in items.indices where targetIDs.contains(items[idx].id) {
+                items[idx].isFavorite = newState
+                changed = true
+            }
+            if changed { persistItems() }
+            return
+        }
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
         items[idx].isFavorite.toggle()
         persistItems()
     }
 
     func removeItem(_ item: MediaItem) {
+        if item.isMovieSeries, let installments = item.seriesInstallments {
+            let targetIDs = Set(installments.map(\.id))
+            items.removeAll { targetIDs.contains($0.id) }
+            persistItems()
+            return
+        }
         items.removeAll { $0.id == item.id }
         persistItems()
     }
 
     func saveSettings() {
+        rebuildDisplayItems()
         persistSettings()
         syncKeychainVault()
     }
@@ -706,6 +817,7 @@ final class LibraryStore: ObservableObject {
             settings.defaultPlaybackRate = backup.settings.defaultPlaybackRate
             settings.startupBufferSeconds = backup.settings.startupBufferSeconds
             settings.scanMaxDepth = backup.settings.scanMaxDepth
+            settings.mergeSeriesItems = backup.settings.mergeSeriesItems
 
             for entry in backup.sources where entry.source.type != .demo {
                 if !sources.contains(where: { $0.id == entry.source.id }) {
@@ -872,6 +984,7 @@ final class LibraryStore: ObservableObject {
         settings.defaultPlaybackRate = incoming.defaultPlaybackRate
         settings.startupBufferSeconds = incoming.startupBufferSeconds
         settings.scanMaxDepth = incoming.scanMaxDepth
+        settings.mergeSeriesItems = incoming.mergeSeriesItems
 
         if let secret = backup.globalBaiduAppSecret,
            !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -891,6 +1004,7 @@ final class LibraryStore: ObservableObject {
 
         persistSettings()
         persistSources()
+        rebuildDisplayItems()
         syncKeychainVault()
 
         let tmdbStatus = settings.tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未包含" : "已恢复"
@@ -1042,6 +1156,22 @@ final class LibraryStore: ObservableObject {
                         fileSize: 112_000_000,
                         qualityTags: ["1080P"],
                         directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4"
+                    ),
+                    EpisodeItem(
+                        id: "demo_sintel_s2e1",
+                        seasonNumber: 2,
+                        episodeNumber: 1,
+                        title: "重逢：炽焰新章",
+                        overview: "第二季演示分集，展示多季剧集自动归入同一主目录并支持液态玻璃季切换栏。",
+                        stillURL: "https://peach.blender.org/wp-content/uploads/bbb-splash.png",
+                        runtimeMinutes: 10,
+                        airDate: "2012-06-15",
+                        sourceID: demoSource.id,
+                        filePath: "/demo/Sintel.S02E01.mp4",
+                        fsId: nil,
+                        fileSize: 148_000_000,
+                        qualityTags: ["1080P"],
+                        directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
                     )
                 ],
                 addedAt: Date().addingTimeInterval(-7200),

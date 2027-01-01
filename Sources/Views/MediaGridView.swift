@@ -75,7 +75,7 @@ struct MediaGridView: View {
                             NavigationLink(value: item) {
                                 PosterCardView(
                                     item: item,
-                                    progress: store.progressMap[item.id]
+                                    progress: store.displayProgress(for: item)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -105,7 +105,7 @@ struct MediaGridView: View {
             }
             .padding(.top, 8)
         }
-        .background(CineTheme.bgPrimary.ignoresSafeArea())
+        .background(CineLiquidBackground())
         .navigationTitle("\(title) (\(filteredItems.count))")
         .searchable(text: $searchText, prompt: "搜索片名、原名或类型")
         .toolbar {
@@ -146,13 +146,10 @@ struct MediaGridView: View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(
-                    isSelected ? CineTheme.accent : CineTheme.bgCard,
-                    in: Capsule()
-                )
+                .padding(.horizontal, 15)
+                .padding(.vertical, 8)
                 .foregroundStyle(.white)
+                .liquidGlassPill(prominent: isSelected, tint: CineTheme.accent, interactive: true)
         }
         .buttonStyle(.plain)
     }

@@ -87,7 +87,7 @@ struct PlayerContainerView: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .liquidGlassPill(prominent: false, interactive: true)
                 }
                 .tint(.white)
 
@@ -101,7 +101,7 @@ struct PlayerContainerView: View {
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .liquidGlassPill(prominent: false, interactive: true)
                     }
                     .tint(.white)
                 }
@@ -151,8 +151,8 @@ struct PlayerContainerView: View {
         } label: {
             Image(systemName: "ellipsis.circle.fill")
                 .font(.title3)
-                .padding(8)
-                .background(.ultraThinMaterial, in: Circle())
+                .frame(width: 38, height: 38)
+                .liquidGlassCircle(interactive: true)
         }
         .tint(.white)
     }
@@ -796,8 +796,8 @@ private struct VLCFullPlayerView: View {
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.title3.weight(.semibold))
-                        .padding(10)
-                        .background(.black.opacity(0.45), in: Circle())
+                        .frame(width: 40, height: 40)
+                        .liquidGlassCircle(interactive: true)
                 }
                 .tint(.white)
 
@@ -808,7 +808,7 @@ private struct VLCFullPlayerView: View {
                         .lineLimit(1)
                     Text("VLC 全能内核 · \(String(format: "%.2gx", controller.playbackRate))")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.72))
+                        .foregroundStyle(.white.opacity(0.76))
                 }
 
                 Spacer()
@@ -821,7 +821,7 @@ private struct VLCFullPlayerView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(.black.opacity(0.45), in: Capsule())
+                            .liquidGlassPill(prominent: false, interactive: true)
                     }
                     .tint(.white)
                 }
@@ -834,7 +834,7 @@ private struct VLCFullPlayerView: View {
                             .font(.caption.weight(.bold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(CineTheme.accent.opacity(0.85), in: Capsule())
+                            .liquidGlassPill(prominent: true, tint: CineTheme.accent, interactive: true)
                     }
                     .tint(.white)
                 }
@@ -858,7 +858,7 @@ private struct VLCFullPlayerView: View {
                         .font(.caption.weight(.bold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(.black.opacity(0.45), in: Capsule())
+                        .liquidGlassPill(prominent: false, interactive: true)
                 }
                 .tint(.white)
 
@@ -882,7 +882,7 @@ private struct VLCFullPlayerView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(.black.opacity(0.45), in: Capsule())
+                            .liquidGlassPill(prominent: false, interactive: true)
                     }
                     .tint(.white)
                 }
@@ -907,7 +907,7 @@ private struct VLCFullPlayerView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(.black.opacity(0.45), in: Capsule())
+                            .liquidGlassPill(prominent: false, interactive: true)
                     }
                     .tint(.white)
                 }
@@ -918,8 +918,8 @@ private struct VLCFullPlayerView: View {
                 } label: {
                     Image(systemName: controller.fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .font(.subheadline.weight(.semibold))
-                        .padding(10)
-                        .background(.black.opacity(0.45), in: Circle())
+                        .frame(width: 38, height: 38)
+                        .liquidGlassCircle(interactive: true)
                 }
                 .tint(.white)
 
@@ -935,10 +935,10 @@ private struct VLCFullPlayerView: View {
                         UIPasteboard.general.string = request.url.absoluteString
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.title3)
-                        .padding(8)
-                        .background(.black.opacity(0.45), in: Circle())
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.bold))
+                        .frame(width: 38, height: 38)
+                        .liquidGlassCircle(interactive: true)
                 }
                 .tint(.white)
             }
@@ -951,25 +951,28 @@ private struct VLCFullPlayerView: View {
 
             Spacer()
 
-            // Center transport buttons
-            HStack(spacing: 48) {
+            // Center transport buttons (floating Liquid Glass)
+            HStack(spacing: 40) {
                 Button {
                     controller.skip(by: -15)
                     scheduleAutoHide()
                 } label: {
                     Image(systemName: "gobackward.15")
-                        .font(.system(size: 34, weight: .medium))
+                        .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
+                        .frame(width: 58, height: 58)
+                        .liquidGlassCircle(interactive: true)
                 }
 
                 Button {
                     controller.togglePlayPause()
                     scheduleAutoHide()
                 } label: {
-                    Image(systemName: controller.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 64))
+                    Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.45), radius: 10)
+                        .frame(width: 78, height: 78)
+                        .liquidGlassCircle(interactive: true)
                 }
 
                 Button {
@@ -977,14 +980,16 @@ private struct VLCFullPlayerView: View {
                     scheduleAutoHide()
                 } label: {
                     Image(systemName: "goforward.15")
-                        .font(.system(size: 34, weight: .medium))
+                        .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
+                        .frame(width: 58, height: 58)
+                        .liquidGlassCircle(interactive: true)
                 }
             }
 
             Spacer()
 
-            // Bottom timeline scrubber
+            // Bottom floating Liquid Glass timeline dock
             VStack(spacing: 8) {
                 Slider(
                     value: Binding(
@@ -1002,7 +1007,7 @@ private struct VLCFullPlayerView: View {
                         }
                     }
                 )
-                .tint(CineTheme.accent)
+                .tint(CineTheme.accentCyan)
 
                 HStack {
                     Text(formatClock(isScrubbing ? scrubPosition : controller.currentTime))
@@ -1010,14 +1015,13 @@ private struct VLCFullPlayerView: View {
                     Text("-" + formatClock(max(0, controller.duration - (isScrubbing ? scrubPosition : controller.currentTime))))
                 }
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(.white.opacity(0.88))
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .liquidGlassCard(cornerRadius: 22, tint: .white, tintOpacity: 0.05)
+            .padding(.horizontal, 24)
             .padding(.bottom, 34)
-            .padding(.top, 16)
-            .background(
-                LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
-            )
         }
     }
 

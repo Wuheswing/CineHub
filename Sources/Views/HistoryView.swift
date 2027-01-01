@@ -47,13 +47,17 @@ struct HistoryView: View {
                             }
                             .padding(.vertical, 6)
                         }
-                        .listRowBackground(CineTheme.bgElevated)
+                        .listRowBackground(
+                            Rectangle()
+                                .fill(.ultraThinMaterial)
+                                .overlay(Color.white.opacity(0.03))
+                        )
                     }
                 }
                 .scrollContentBackground(.hidden)
             }
         }
-        .background(CineTheme.bgPrimary.ignoresSafeArea())
+        .background(CineLiquidBackground())
         .navigationTitle("观看记录")
     }
 }

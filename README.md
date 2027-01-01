@@ -6,7 +6,11 @@
 
 ## 核心功能
 
-- **iPadOS 原生暗黑影院界面**：采用 `NavigationSplitView` 侧边栏布局、全幅 Hero 轮播海报、继续观看进度条、自适应海报墙与剧集分季详情页。
+- **iPadOS 液态玻璃（Liquid Glass）影院界面**：极光漫反射动态背景、多光学层半透明毛玻璃卡片与镜面高光描边（在 iPadOS 26 上自动启用原生 `.glassEffect`），搭配 `NavigationSplitView` 侧边栏、全幅 Hero 轮播、悬浮液态玻璃控制舱与自适应海报墙。
+- **同系列电影与多季剧集单主目录聚合**：
+  - 结合 TMDB 官方 `belongs_to_collection` 系列合集与中英文片名智能词干识别，将同系列多部电影（2 部及以上）自动合并为一个带层叠玻璃效果的「合集主目录」，点进详情页可按部顺序选择播放与单独管理
+  - 自动将分季/分部存放的多季电视剧合并为同一主剧集（兼容旧库无损迁移并保留单集观看进度），详情页提供横向液态玻璃季切换胶囊栏
+  - 支持在「设置」中随时开关「合并同系列电影与多季剧集」
 - **WebDAV 完整挂载（RFC 4918）**：支持 Basic 认证、递归目录扫描、直接浏览播放以及同目录外挂字幕（`.srt` / `.ass` / `.vtt` / `.ssa`）自动发现，完美适配 **AList / OpenList / 群晖 / 飞牛 NAS**。
 - **百度网盘官方直连（xpan API）**：
   - 支持直接填入 `Access Token`（可选填 `Refresh Token` 自动续期）
@@ -106,6 +110,7 @@ CineHub/
     │   ├── WebDAVClient.swift        # RFC 4918 WebDAV 客户端与 XML 解析器
     │   ├── BaiduNetdiskClient.swift  # 百度网盘 xpan API + OAuth 2.0 客户端
     │   ├── MediaFilenameParser.swift # 中英文影视文件名/季集/画质标签解析器
+    │   ├── MediaSeriesGrouping.swift # 同系列多部电影/多季剧集智能聚合引擎
     │   └── TMDBService.swift         # TMDB v3/v4 元数据与分集刮削服务
     ├── Player/
     │   └── PlayerContainerView.swift # KSPlayer 双核 + AVKit 降级 + 外部播放器联动

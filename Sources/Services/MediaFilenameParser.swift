@@ -36,17 +36,30 @@ enum MediaFilenameParser {
         // 1. Check TV episode patterns
         if let (season, episode, titlePrefix) = extractTVEpisode(from: filename) {
             let folderSeason = extractSeasonFromFolder(parentFolder)
-            let resolvedSeason = season ?? folderSeason ?? 1
-            let candidateTitle: String
+                ?? extractSeasonFromFolder(grandParentFolder)
+
+            let rawCandidateTitle: String
             let cleanedPrefix = cleanRawTitle(titlePrefix)
             if cleanedPrefix.count >= 2 {
-                candidateTitle = cleanedPrefix
+                rawCandidateTitle = cleanedPrefix
             } else if folderSeason != nil, !isGenericFolder(grandParentFolder) {
-                candidateTitle = cleanRawTitle(grandParentFolder)
+                rawCandidateTitle = cleanRawTitle(grandParentFolder)
             } else if !isGenericFolder(parentFolder) {
-                candidateTitle = cleanRawTitle(parentFolder)
+                rawCandidateTitle = cleanRawTitle(parentFolder)
             } else {
-                candidateTitle = cleanRawTitle(filename)
+                rawCandidateTitle = cleanRawTitle(filename)
+            }
+
+            let tvSig = MediaSeriesGrouping.extractTVSeriesSignature(title: rawCandidateTitle)
+            let titleSeason = tvSig.seasonHint
+            let hintedSeason = folderSeason ?? titleSeason
+            let resolvedSeason: Int
+            if let s = season, s > 1 {
+                resolvedSeason = s
+            } else if let hint = hintedSeason, hint > 1 {
+                resolvedSeason = hint
+            } else {
+                resolvedSeason = season ?? hintedSeason ?? 1
             }
 
             let year = extractYear(from: filename)
@@ -55,10 +68,38 @@ enum MediaFilenameParser {
 
             return ParsedMediaInfo(
                 mediaType: .tvShow,
-                cleanTitle: candidateTitle.isEmpty ? filename : candidateTitle,
+                cleanTitle: tvSig.cleanTitle.isEmpty ? filename : tvSig.cleanTitle,
                 year: year,
                 seasonNumber: resolvedSeason,
                 episodeNumber: episode,
+                qualityTags: qualityTags
+            )
+        }
+
+        // 1b. Pure-number episode files inside a season/series folder (e.g. "01.mp4", "[02].mkv")
+        let strippedNumericStem = replacing(pattern: #"\[[^\]]*\]|【[^】]*】"#, in: filename, with: " ")
+        let compactStem = replacing(pattern: noiseCutPattern, in: strippedNumericStem, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let epNum = extractPureNumericEpisode(from: compactStem) ?? extractPureNumericEpisode(from: filename),
+           !isGenericFolder(parentFolder) {
+            let parentSeason = extractSeasonFromFolder(parentFolder)
+            let grandSeason = extractSeasonFromFolder(grandParentFolder)
+            let rawFolderTitle: String
+            if parentSeason != nil, !isGenericFolder(grandParentFolder) {
+                rawFolderTitle = cleanRawTitle(grandParentFolder)
+            } else {
+                rawFolderTitle = cleanRawTitle(parentFolder)
+            }
+            let tvSig = MediaSeriesGrouping.extractTVSeriesSignature(title: rawFolderTitle)
+            let resolvedSeason = parentSeason ?? grandSeason ?? tvSig.seasonHint ?? 1
+            let year = extractYear(from: parentFolder) ?? extractYear(from: grandParentFolder)
+
+            return ParsedMediaInfo(
+                mediaType: .tvShow,
+                cleanTitle: tvSig.cleanTitle.isEmpty ? rawFolderTitle : tvSig.cleanTitle,
+                year: year,
+                seasonNumber: resolvedSeason,
+                episodeNumber: epNum,
                 qualityTags: qualityTags
             )
         }
@@ -120,16 +161,21 @@ enum MediaFilenameParser {
         return nil
     }
 
+    private static func extractPureNumericEpisode(from text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let match = firstMatch(pattern: #"^[\[\(]?(\d{1,3})(?:[vV]\d)?[\]\)]?$"#, in: trimmed),
+              let num = Int(match.groups[0]),
+              (1...999).contains(num) else {
+            return nil
+        }
+        // Exclude common resolution labels mistaken as episode numbers
+        let excluded: Set<Int> = [240, 360, 480, 720]
+        guard !excluded.contains(num) else { return nil }
+        return num
+    }
+
     private static func extractSeasonFromFolder(_ folder: String) -> Int? {
-        if let match = firstMatch(pattern: #"(?i)(?:season|s)[\s._-]*(\d{1,2})\b"#, in: folder),
-           let num = Int(match.groups[0]) {
-            return num
-        }
-        if let match = firstMatch(pattern: #"第\s*(\d{1,2})\s*季"#, in: folder),
-           let num = Int(match.groups[0]) {
-            return num
-        }
-        return nil
+        MediaSeriesGrouping.extractSeasonHint(from: folder)
     }
 
     private static func extractYear(from text: String) -> Int? {

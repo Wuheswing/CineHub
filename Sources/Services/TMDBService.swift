@@ -13,6 +13,10 @@ struct ScrapedMetadata {
     let backdropURL: String?
     let tagline: String?
     let cast: [String]
+    let collectionID: Int?
+    let collectionName: String?
+    let collectionPosterURL: String?
+    let collectionBackdropURL: String?
 }
 
 struct ScrapedEpisodeMetadata {
@@ -55,19 +59,25 @@ actor TMDBService {
         let cacheKey = "\(title.lowercased())_\(year ?? 0)"
         if let cached = movieCache[cacheKey] { return cached }
 
-        var queryItems = [
+        let baseQueryItems = [
             URLQueryItem(name: "query", value: title),
             URLQueryItem(name: "language", value: settings.tmdbLanguage),
             URLQueryItem(name: "include_adult", value: "false")
         ]
+        var queryItems = baseQueryItems
         if let year {
             queryItems.append(URLQueryItem(name: "year", value: "\(year)"))
         }
 
-        guard let searchResp: TMDBSearchResponse<TMDBMovieSummary> = await safeGet(
+        var searchResp: TMDBSearchResponse<TMDBMovieSummary>? = await safeGet(
             path: "/search/movie",
             queryItems: queryItems
-        ), let first = searchResp.results.first else {
+        )
+        // Retry without year filter if year-constrained search returned no results
+        if (searchResp?.results.isEmpty ?? true) && year != nil && !networkCircuitOpen {
+            searchResp = await safeGet(path: "/search/movie", queryItems: baseQueryItems)
+        }
+        guard let first = searchResp?.results.first else {
             movieCache[cacheKey] = nil
             return nil
         }
@@ -80,6 +90,7 @@ actor TMDBService {
             ]
         )
 
+        let collection = detail?.belongsToCollection
         let result = ScrapedMetadata(
             tmdbID: first.id,
             title: detail?.title ?? first.title,
@@ -92,7 +103,11 @@ actor TMDBService {
             posterURL: imageURL(path: detail?.posterPath ?? first.posterPath, size: "w500"),
             backdropURL: imageURL(path: detail?.backdropPath ?? first.backdropPath, size: "w1280"),
             tagline: detail?.tagline,
-            cast: Array((detail?.credits?.cast ?? []).prefix(8).map(\.name))
+            cast: Array((detail?.credits?.cast ?? []).prefix(8).map(\.name)),
+            collectionID: collection?.id,
+            collectionName: collection?.name,
+            collectionPosterURL: imageURL(path: collection?.posterPath, size: "w500"),
+            collectionBackdropURL: imageURL(path: collection?.backdropPath, size: "w1280")
         )
         movieCache[cacheKey] = result
         return result
@@ -105,19 +120,25 @@ actor TMDBService {
         let cacheKey = "\(title.lowercased())_\(year ?? 0)"
         if let cached = tvCache[cacheKey] { return cached }
 
-        var queryItems = [
+        let baseQueryItems = [
             URLQueryItem(name: "query", value: title),
             URLQueryItem(name: "language", value: settings.tmdbLanguage),
             URLQueryItem(name: "include_adult", value: "false")
         ]
+        var queryItems = baseQueryItems
         if let year {
             queryItems.append(URLQueryItem(name: "first_air_date_year", value: "\(year)"))
         }
 
-        guard let searchResp: TMDBSearchResponse<TMDBTVSummary> = await safeGet(
+        var searchResp: TMDBSearchResponse<TMDBTVSummary>? = await safeGet(
             path: "/search/tv",
             queryItems: queryItems
-        ), let first = searchResp.results.first else {
+        )
+        // Retry without year filter so later seasons carrying a newer release year still match the master series
+        if (searchResp?.results.isEmpty ?? true) && year != nil && !networkCircuitOpen {
+            searchResp = await safeGet(path: "/search/tv", queryItems: baseQueryItems)
+        }
+        guard let first = searchResp?.results.first else {
             tvCache[cacheKey] = nil
             return nil
         }
@@ -142,7 +163,11 @@ actor TMDBService {
             posterURL: imageURL(path: detail?.posterPath ?? first.posterPath, size: "w500"),
             backdropURL: imageURL(path: detail?.backdropPath ?? first.backdropPath, size: "w1280"),
             tagline: detail?.tagline,
-            cast: Array((detail?.credits?.cast ?? []).prefix(8).map(\.name))
+            cast: Array((detail?.credits?.cast ?? []).prefix(8).map(\.name)),
+            collectionID: nil,
+            collectionName: nil,
+            collectionPosterURL: nil,
+            collectionBackdropURL: nil
         )
         tvCache[cacheKey] = result
         return result
@@ -281,6 +306,19 @@ private struct TMDBMovieSummary: Decodable {
     }
 }
 
+private struct TMDBBelongsToCollection: Decodable {
+    let id: Int
+    let name: String?
+    let posterPath: String?
+    let backdropPath: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name
+        case posterPath = "poster_path"
+        case backdropPath = "backdrop_path"
+    }
+}
+
 private struct TMDBMovieDetail: Decodable {
     let id: Int
     let title: String
@@ -294,6 +332,7 @@ private struct TMDBMovieDetail: Decodable {
     let tagline: String?
     let genres: [TMDBGenre]?
     let credits: TMDBCredits?
+    let belongsToCollection: TMDBBelongsToCollection?
 
     enum CodingKeys: String, CodingKey {
         case id, title, overview, runtime, tagline, genres, credits
@@ -302,6 +341,7 @@ private struct TMDBMovieDetail: Decodable {
         case voteAverage = "vote_average"
         case posterPath = "poster_path"
         case backdropPath = "backdrop_path"
+        case belongsToCollection = "belongs_to_collection"
     }
 }
 

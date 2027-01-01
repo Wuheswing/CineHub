@@ -31,7 +31,7 @@ struct SourcesView: View {
             }
             .padding(.vertical, 16)
         }
-        .background(CineTheme.bgPrimary.ignoresSafeArea())
+        .background(CineLiquidBackground())
         .navigationTitle("文件源")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -150,9 +150,9 @@ struct SourcesView: View {
                     Label("浏览文件并选目录刮削", systemImage: "folder.fill")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(CineTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.vertical, 11)
                         .foregroundStyle(.white)
+                        .liquidGlassPill(prominent: true, tint: CineTheme.accent, interactive: true)
                 }
 
                 Button {
@@ -168,26 +168,22 @@ struct SourcesView: View {
                     Label("刮削", systemImage: "wand.and.stars")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.vertical, 11)
                         .foregroundStyle(.white)
+                        .liquidGlassPill(prominent: false, interactive: true)
                 }
                 .disabled(store.isScanning)
             }
         }
         .padding(18)
-        .background(CineTheme.bgElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.08), lineWidth: 1)
-        )
+        .liquidGlassCard(cornerRadius: 20, tint: source.type == .baiduNetdisk ? .blue : CineTheme.accent, tintOpacity: 0.06)
     }
 
     private var emptySourcesCard: some View {
         VStack(spacing: 14) {
             Image(systemName: "externaldrive.badge.plus")
                 .font(.system(size: 46))
-                .foregroundStyle(CineTheme.accent)
+                .foregroundStyle(CineTheme.accentCyan)
             Text("尚未挂载任何网盘或 WebDAV")
                 .font(.headline)
             Text("支持直接挂载 AList / OpenList / 群晖 / 飞牛 NAS 的 WebDAV，也支持百度网盘直连。")
@@ -202,15 +198,15 @@ struct SourcesView: View {
                 Label("添加第一个媒体源", systemImage: "plus.circle.fill")
                     .font(.subheadline.weight(.bold))
                     .padding(.horizontal, 22)
-                    .padding(.vertical, 11)
-                    .background(CineTheme.accent, in: Capsule())
+                    .padding(.vertical, 12)
                     .foregroundStyle(.white)
+                    .liquidGlassPill(prominent: true, tint: CineTheme.accent, interactive: true)
             }
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
-        .background(CineTheme.bgElevated, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .liquidGlassCard(cornerRadius: 22, tint: CineTheme.accent, tintOpacity: 0.06)
         .padding(.horizontal, 20)
     }
 
@@ -221,13 +217,13 @@ struct SourcesView: View {
                 .foregroundStyle(CineTheme.gold)
             Text("• **WebDAV（推荐）**：在电脑或 NAS 部署 AList / OpenList，即可把阿里云盘、夸克、115、百度网盘等统一转为 `http://IP:5244/dav` 接入。")
             Text("• **百度网盘直连**：支持直接粘贴 Access Token，或使用你自己在百度网盘开放平台创建的 AppKey / SecretKey 进行一键 OAuth 网页授权。")
-            Text("• **刮削海报墙**：进入任意目录浏览，点击右上角「加入海报墙并刮削」，会自动识别电影与剧集分季分集。")
+            Text("• **刮削海报墙**：进入任意目录浏览，点击右上角「加入海报墙并刮削」，会自动识别电影系列合集与剧集分季分集。")
         }
         .font(.caption)
         .foregroundStyle(CineTheme.textSecondary)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CineTheme.bgCard.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .liquidGlassCard(cornerRadius: 18, tint: CineTheme.gold, tintOpacity: 0.04)
     }
 
     private func testSource(_ source: MediaSource) {

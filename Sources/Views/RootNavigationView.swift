@@ -52,19 +52,23 @@ struct RootNavigationView: View {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
+                            .tint(CineTheme.accentCyan)
                         Text("正在刮削媒体库...")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.88))
                         Spacer()
                     }
-                    .padding(12)
-                    .background(.ultraThinMaterial)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .liquidGlassCard(cornerRadius: 16, tint: CineTheme.accent, tintOpacity: 0.12)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
                 }
             }
         } detail: {
             NavigationStack {
                 detailContent
-                    .background(CineTheme.bgPrimary.ignoresSafeArea())
+                    .background(CineLiquidBackground())
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -99,10 +103,11 @@ struct RootNavigationView: View {
                 if badge > 0 {
                     Text("\(badge)")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(.white.opacity(0.08), in: Capsule())
+                        .foregroundStyle(.white.opacity(0.86))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
                 }
             }
         }

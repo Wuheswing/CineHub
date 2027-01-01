@@ -76,12 +76,16 @@ struct FileBrowserView: View {
                         Text(currentPath)
                             .font(.caption.monospaced())
                     }
-                    .listRowBackground(CineTheme.bgElevated)
+                    .listRowBackground(
+                        Rectangle()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Color.white.opacity(0.03))
+                    )
                 }
                 .scrollContentBackground(.hidden)
             }
         }
-        .background(CineTheme.bgPrimary.ignoresSafeArea())
+        .background(CineLiquidBackground())
         .safeAreaInset(edge: .top) {
             ScanningBannerView()
                 .padding(.bottom, store.isScanning ? 8 : 0)
