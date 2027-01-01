@@ -200,7 +200,7 @@ enum MediaSeriesGrouping {
         var clusters: [[ShowEntry]] = []
         for entry in entries {
             if let matchIdx = clusters.firstIndex(where: { cluster in
-                cluster.contains(where: { shouldMergeTVShows($0, entry) })
+                cluster.contains(where: { shouldMergeTVShows(($0.item, $0.sig), (entry.item, entry.sig)) })
             }) {
                 clusters[matchIdx].append(entry)
             } else {
