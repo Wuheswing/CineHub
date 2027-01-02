@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // MARK: - Media Source
 
@@ -113,6 +114,78 @@ struct RemoteFileItem: Identifiable, Codable, Hashable {
     ]
 }
 
+enum PosterDensity: String, Codable, CaseIterable, Identifiable, Hashable {
+    case compact
+    case standard
+    case comfortable
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .compact: return "紧凑"
+        case .standard: return "标准"
+        case .comfortable: return "大海报"
+        }
+    }
+
+    var minColumnWidth: CGFloat {
+        switch self {
+        case .compact: return 132
+        case .standard: return 158
+        case .comfortable: return 192
+        }
+    }
+
+    var maxColumnWidth: CGFloat {
+        switch self {
+        case .compact: return 165
+        case .standard: return 198
+        case .comfortable: return 238
+        }
+    }
+
+    var shelfCardWidth: CGFloat {
+        switch self {
+        case .compact: return 144
+        case .standard: return 166
+        case .comfortable: return 192
+        }
+    }
+}
+
+struct TMDBCandidate: Identifiable, Hashable {
+    var id: String { "\(mediaType.rawValue)_\(tmdbID)" }
+    let tmdbID: Int
+    let mediaType: MediaType
+    let title: String
+    let originalTitle: String?
+    let overview: String
+    let year: Int?
+    let rating: Double?
+    let posterURL: String?
+    let backdropURL: String?
+}
+
+struct BaiduQuotaInfo: Codable, Hashable {
+    let totalBytes: Int64
+    let usedBytes: Int64
+
+    var usedRatio: Double {
+        totalBytes > 0 ? min(max(Double(usedBytes) / Double(totalBytes), 0), 1) : 0
+    }
+
+    var summaryText: String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB, .useTB]
+        formatter.countStyle = .binary
+        let used = formatter.string(fromByteCount: max(0, usedBytes))
+        guard totalBytes > 0 else { return "已用 \(used)" }
+        let total = formatter.string(fromByteCount: totalBytes)
+        return "\(used) / \(total)"
+    }
+}
+
 // MARK: - Poster Wall Media Models
 
 enum MediaType: String, Codable, CaseIterable, Hashable {
@@ -162,7 +235,125 @@ struct MediaItem: Identifiable, Codable, Hashable {
     var seriesInstallments: [MediaItem]? = nil
 
     // Optional direct URL for demo/public items
-    var directStreamURL: String?
+    var directStreamURL: String? = nil
+
+    // Extended metadata & manual match marker
+    var director: String? = nil
+    var isManualMatch: Bool = false
+
+    init(
+        id: String,
+        type: MediaType,
+        title: String,
+        originalTitle: String? = nil,
+        overview: String,
+        year: Int? = nil,
+        rating: Double? = nil,
+        genres: [String] = [],
+        runtimeMinutes: Int? = nil,
+        tmdbID: Int? = nil,
+        posterURL: String? = nil,
+        backdropURL: String? = nil,
+        tagline: String? = nil,
+        cast: [String] = [],
+        sourceID: UUID,
+        filePath: String? = nil,
+        fsId: Int64? = nil,
+        fileSize: Int64? = nil,
+        qualityTags: [String] = [],
+        episodes: [EpisodeItem] = [],
+        addedAt: Date,
+        isFavorite: Bool = false,
+        collectionID: Int? = nil,
+        collectionName: String? = nil,
+        collectionPosterURL: String? = nil,
+        collectionBackdropURL: String? = nil,
+        seriesInstallments: [MediaItem]? = nil,
+        directStreamURL: String? = nil,
+        director: String? = nil,
+        isManualMatch: Bool = false
+    ) {
+        self.id = id
+        self.type = type
+        self.title = title
+        self.originalTitle = originalTitle
+        self.overview = overview
+        self.year = year
+        self.rating = rating
+        self.genres = genres
+        self.runtimeMinutes = runtimeMinutes
+        self.tmdbID = tmdbID
+        self.posterURL = posterURL
+        self.backdropURL = backdropURL
+        self.tagline = tagline
+        self.cast = cast
+        self.sourceID = sourceID
+        self.filePath = filePath
+        self.fsId = fsId
+        self.fileSize = fileSize
+        self.qualityTags = qualityTags
+        self.episodes = episodes
+        self.addedAt = addedAt
+        self.isFavorite = isFavorite
+        self.collectionID = collectionID
+        self.collectionName = collectionName
+        self.collectionPosterURL = collectionPosterURL
+        self.collectionBackdropURL = collectionBackdropURL
+        self.seriesInstallments = seriesInstallments
+        self.directStreamURL = directStreamURL
+        self.director = director
+        self.isManualMatch = isManualMatch
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.type = try container.decode(MediaType.self, forKey: .type)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.originalTitle = try container.decodeIfPresent(String.self, forKey: .originalTitle)
+        self.overview = try container.decodeIfPresent(String.self, forKey: .overview) ?? ""
+        self.year = try container.decodeIfPresent(Int.self, forKey: .year)
+        self.rating = try container.decodeIfPresent(Double.self, forKey: .rating)
+        self.genres = try container.decodeIfPresent([String].self, forKey: .genres) ?? []
+        self.runtimeMinutes = try container.decodeIfPresent(Int.self, forKey: .runtimeMinutes)
+        self.tmdbID = try container.decodeIfPresent(Int.self, forKey: .tmdbID)
+        self.posterURL = try container.decodeIfPresent(String.self, forKey: .posterURL)
+        self.backdropURL = try container.decodeIfPresent(String.self, forKey: .backdropURL)
+        self.tagline = try container.decodeIfPresent(String.self, forKey: .tagline)
+        self.cast = try container.decodeIfPresent([String].self, forKey: .cast) ?? []
+        self.sourceID = try container.decode(UUID.self, forKey: .sourceID)
+        self.filePath = try container.decodeIfPresent(String.self, forKey: .filePath)
+        self.fsId = try container.decodeIfPresent(Int64.self, forKey: .fsId)
+        self.fileSize = try container.decodeIfPresent(Int64.self, forKey: .fileSize)
+        self.qualityTags = try container.decodeIfPresent([String].self, forKey: .qualityTags) ?? []
+        self.episodes = try container.decodeIfPresent([EpisodeItem].self, forKey: .episodes) ?? []
+        self.addedAt = try container.decode(Date.self, forKey: .addedAt)
+        self.isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        self.collectionID = try container.decodeIfPresent(Int.self, forKey: .collectionID)
+        self.collectionName = try container.decodeIfPresent(String.self, forKey: .collectionName)
+        self.collectionPosterURL = try container.decodeIfPresent(String.self, forKey: .collectionPosterURL)
+        self.collectionBackdropURL = try container.decodeIfPresent(String.self, forKey: .collectionBackdropURL)
+        self.seriesInstallments = try container.decodeIfPresent([MediaItem].self, forKey: .seriesInstallments)
+        self.directStreamURL = try container.decodeIfPresent(String.self, forKey: .directStreamURL)
+        self.director = try container.decodeIfPresent(String.self, forKey: .director)
+        self.isManualMatch = try container.decodeIfPresent(Bool.self, forKey: .isManualMatch) ?? false
+    }
+
+    var sortFirstLetter: String {
+        let trimSet = CharacterSet.whitespacesAndNewlines
+            .union(CharacterSet(charactersIn: "《》〈〉「」『』“”‘’\"'()（）[]【】"))
+        let cleaned = title.trimmingCharacters(in: trimSet)
+        guard let firstChar = cleaned.first else { return "#" }
+        let mutable = NSMutableString(string: String(firstChar))
+        _ = CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        _ = CFStringTransform(mutable, nil, kCFStringTransformStripCombiningMarks, false)
+        let latin = (mutable as String).trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard let scalar = latin.unicodeScalars.first,
+              (65...90).contains(scalar.value) else {
+            return "#"
+        }
+        return String(Character(scalar))
+    }
 
     var isMovieSeries: Bool {
         type == .movie && (seriesInstallments?.count ?? 0) > 1
@@ -267,7 +458,7 @@ struct ExternalSubtitle: Identifiable, Hashable {
 }
 
 struct PlaybackRequest: Identifiable, Hashable {
-    let id = UUID()
+    let id: UUID
     let title: String
     let subtitle: String?
     let url: URL
@@ -277,6 +468,39 @@ struct PlaybackRequest: Identifiable, Hashable {
     let mediaKey: String
     let mediaItemID: String?
     let episodeID: String?
+    let rawSourceID: UUID?
+    let rawSiblingFiles: [RemoteFileItem]
+    let currentRawFilePath: String?
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        subtitle: String?,
+        url: URL,
+        headers: [String: String],
+        externalSubtitles: [ExternalSubtitle],
+        startTime: Double,
+        mediaKey: String,
+        mediaItemID: String?,
+        episodeID: String?,
+        rawSourceID: UUID? = nil,
+        rawSiblingFiles: [RemoteFileItem] = [],
+        currentRawFilePath: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.url = url
+        self.headers = headers
+        self.externalSubtitles = externalSubtitles
+        self.startTime = startTime
+        self.mediaKey = mediaKey
+        self.mediaItemID = mediaItemID
+        self.episodeID = episodeID
+        self.rawSourceID = rawSourceID
+        self.rawSiblingFiles = rawSiblingFiles
+        self.currentRawFilePath = currentRawFilePath
+    }
 }
 
 // MARK: - Config Backup Models
@@ -315,6 +539,10 @@ struct AppSettings: Codable, Hashable {
     var maxBufferDuration: Double = 60.0
     var scanMaxDepth: Int = 10
     var mergeSeriesItems: Bool = true
+    var posterDensity: PosterDensity = .standard
+    var doubleTapSeekSeconds: Int = 10
+    var longPressPlaybackRate: Double = 2.0
+    var skipIntroSeconds: Int = 85
 
     init(
         tmdbAPIKey: String = "",
@@ -329,7 +557,11 @@ struct AppSettings: Codable, Hashable {
         startupBufferSeconds: Double = 2.0,
         maxBufferDuration: Double = 60.0,
         scanMaxDepth: Int = 10,
-        mergeSeriesItems: Bool = true
+        mergeSeriesItems: Bool = true,
+        posterDensity: PosterDensity = .standard,
+        doubleTapSeekSeconds: Int = 10,
+        longPressPlaybackRate: Double = 2.0,
+        skipIntroSeconds: Int = 85
     ) {
         self.tmdbAPIKey = tmdbAPIKey
         self.tmdbAPIBaseURL = tmdbAPIBaseURL
@@ -344,6 +576,10 @@ struct AppSettings: Codable, Hashable {
         self.maxBufferDuration = maxBufferDuration
         self.scanMaxDepth = scanMaxDepth
         self.mergeSeriesItems = mergeSeriesItems
+        self.posterDensity = posterDensity
+        self.doubleTapSeekSeconds = doubleTapSeekSeconds
+        self.longPressPlaybackRate = longPressPlaybackRate
+        self.skipIntroSeconds = skipIntroSeconds
     }
 
     init(from decoder: Decoder) throws {
@@ -361,6 +597,10 @@ struct AppSettings: Codable, Hashable {
         self.maxBufferDuration = try container.decodeIfPresent(Double.self, forKey: .maxBufferDuration) ?? 60.0
         self.scanMaxDepth = try container.decodeIfPresent(Int.self, forKey: .scanMaxDepth) ?? 10
         self.mergeSeriesItems = try container.decodeIfPresent(Bool.self, forKey: .mergeSeriesItems) ?? true
+        self.posterDensity = try container.decodeIfPresent(PosterDensity.self, forKey: .posterDensity) ?? .standard
+        self.doubleTapSeekSeconds = try container.decodeIfPresent(Int.self, forKey: .doubleTapSeekSeconds) ?? 10
+        self.longPressPlaybackRate = try container.decodeIfPresent(Double.self, forKey: .longPressPlaybackRate) ?? 2.0
+        self.skipIntroSeconds = try container.decodeIfPresent(Int.self, forKey: .skipIntroSeconds) ?? 85
     }
 
     var cleanTMDBAPIBaseURL: String {

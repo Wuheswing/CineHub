@@ -47,6 +47,26 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
         )
     }
 
+    func fetchQuotaInfo() async throws -> BaiduQuotaInfo {
+        let token = try await ensureValidAccessToken()
+        var components = URLComponents(string: "https://pan.baidu.com/api/quota")!
+        components.queryItems = [
+            URLQueryItem(name: "checkfree", value: "1"),
+            URLQueryItem(name: "checkexpire", value: "1"),
+            URLQueryItem(name: "access_token", value: token)
+        ]
+
+        let data = try await performAuthorizedGET(url: components.url!)
+        let decoded = try JSONDecoder().decode(BaiduQuotaResponse.self, from: data)
+        if let errno = decoded.errno, errno != 0 {
+            throw mapBaiduError(errno: errno, errmsg: decoded.errmsg)
+        }
+        return BaiduQuotaInfo(
+            totalBytes: decoded.total ?? 0,
+            usedBytes: decoded.used ?? 0
+        )
+    }
+
     func listDirectory(at path: String) async throws -> [RemoteFileItem] {
         let dir = normalizePath(path)
         var allItems: [RemoteFileItem] = []
@@ -306,25 +326,39 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
             return []
         }
 
-        let matchingSubs = siblings.filter { file in
-            guard file.isSubtitleFile else { return false }
-            let stem = file.baseNameWithoutExtension.lowercased()
-            return stem == videoStem || stem.hasPrefix(videoStem + ".") || stem.hasPrefix(videoStem + "_")
+        let subtitleFiles = siblings.filter(\.isSubtitleFile)
+        guard !subtitleFiles.isEmpty else { return [] }
+
+        var matched = subtitleFiles.filter {
+            Self.subtitleMatches(subStem: $0.baseNameWithoutExtension.lowercased(), videoStem: videoStem)
         }
 
-        let subIds = matchingSubs.compactMap(\.fsId)
+        // Fallback: if this directory has only a single video file, attach all subtitles in the folder
+        if matched.isEmpty && siblings.filter(\.isVideoFile).count == 1 {
+            matched = subtitleFiles
+        }
+
+        let sortedSubs = matched.sorted { lhs, rhs in
+            let lScore = Self.subtitlePriority(name: lhs.name, videoStem: videoStem)
+            let rScore = Self.subtitlePriority(name: rhs.name, videoStem: videoStem)
+            if lScore != rScore { return lScore > rScore }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+
+        let subIds = sortedSubs.compactMap(\.fsId)
         guard !subIds.isEmpty, let metas = try? await fetchFileMetas(fsIds: subIds) else {
             return []
         }
 
+        let latestToken = (try? await ensureValidAccessToken()) ?? token
         let metaById = Dictionary(uniqueKeysWithValues: metas.map { ($0.fsId, $0) })
         var results: [ExternalSubtitle] = []
-        for sub in matchingSubs {
+        for sub in sortedSubs {
             guard let fsId = sub.fsId,
                   let dlink = metaById[fsId]?.dlink,
                   !dlink.isEmpty else { continue }
             let sep = dlink.contains("?") ? "&" : "?"
-            if let url = URL(string: "\(dlink)\(sep)access_token=\(token)") {
+            if let url = URL(string: "\(dlink)\(sep)access_token=\(latestToken)") {
                 results.append(ExternalSubtitle(
                     name: sub.name,
                     url: url,
@@ -333,6 +367,83 @@ final class BaiduNetdiskClient: MediaProviderProtocol {
             }
         }
         return results
+    }
+
+    private static let subtitleSuffixTokens: Set<String> = [
+        "chs", "cht", "sc", "tc", "zh", "zh-cn", "zh-tw", "zh-hk", "zh-sg",
+        "zh-hans", "zh-hant", "chi", "zho", "gb", "big5", "jpsc", "jptc",
+        "chs&eng", "chs-eng", "chs_eng", "cht&eng", "zh&en", "scjp", "tcjp",
+        "eng", "en", "jpn", "jp", "ja", "kor", "ko", "fre", "fr", "spa", "es",
+        "default", "forced", "sdh", "ass", "srt", "vtt",
+        "简", "繁", "中", "简中", "繁中", "简体", "繁体", "中文", "双语", "中英", "特效", "简日", "繁日"
+    ]
+
+    private static func subtitleMatches(subStem: String, videoStem: String) -> Bool {
+        if subStem == videoStem { return true }
+        let separators: [String] = [".", "_", "-", " "]
+        for sep in separators where subStem.hasPrefix(videoStem + sep) {
+            let suffix = String(subStem.dropFirst(videoStem.count + sep.count))
+            if suffix.isEmpty { return true }
+            let parts = suffix
+                .split(whereSeparator: { $0 == "." || $0 == "_" || $0 == " " })
+                .map(String.init)
+            if parts.contains(where: { subtitleSuffixTokens.contains($0) || $0.hasPrefix("zh-") || $0.hasPrefix("en-") }) {
+                return true
+            }
+            if !suffix.contains(" ") || parts.count <= 3 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func subtitlePriority(name: String, videoStem: String) -> Int {
+        let lower = name.lowercased()
+        let stem = (name as NSString).deletingPathExtension.lowercased()
+        var score = 0
+
+        let tagRegion: String
+        if stem == videoStem {
+            score += 40
+            tagRegion = ""
+        } else if stem.hasPrefix(videoStem) {
+            score += 25
+            tagRegion = String(stem.dropFirst(videoStem.count))
+        } else {
+            tagRegion = stem
+        }
+
+        // Match language markers only against the suffix/tag region so video titles like "KGB" or "中国" don't skew priority
+        let tokens = Set(
+            tagRegion
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "-" })
+                .map(String.init)
+        )
+        let simplifiedTokenMatches: Set<String> = ["chs", "sc", "zh-cn", "zh-hans", "jpsc", "chs&eng", "chs-eng", "zh&en", "scjp", "gb"]
+        let generalChineseTokenMatches: Set<String> = ["zh", "chi", "zho"]
+        let traditionalTokenMatches: Set<String> = ["cht", "tc", "zh-tw", "zh-hk", "zh-hant", "jptc", "cht&eng", "tcjp", "big5"]
+        let englishTokenMatches: Set<String> = ["eng", "en", "en-us", "en-gb"]
+
+        if !tokens.isDisjoint(with: simplifiedTokenMatches)
+            || tagRegion.contains("简") || tagRegion.contains("双语") || tagRegion.contains("中英") || tagRegion.contains("chs") || tagRegion.contains("zh-cn") || tagRegion.contains("zh-hans") {
+            score += 120
+        } else if !tokens.isDisjoint(with: generalChineseTokenMatches)
+            || tagRegion.contains("中文") || tagRegion.contains("中字") || tagRegion.contains("中") {
+            score += 105
+        } else if !tokens.isDisjoint(with: traditionalTokenMatches)
+            || tagRegion.contains("繁") || tagRegion.contains("cht") || tagRegion.contains("zh-tw") || tagRegion.contains("zh-hant") {
+            score += 90
+        } else if !tokens.isDisjoint(with: englishTokenMatches) {
+            score += 20
+        }
+
+        if lower.hasSuffix(".ass") || lower.hasSuffix(".ssa") {
+            score += 6
+        } else if lower.hasSuffix(".srt") || lower.hasSuffix(".vtt") {
+            score += 4
+        }
+
+        return score
     }
 
     private func performAuthorizedGET(url: URL, allowRefreshRetry: Bool = true, rateLimitAttempt: Int = 0) async throws -> Data {
@@ -538,6 +649,13 @@ private struct BaiduUserInfoResponse: Decodable {
         case netdiskName = "netdisk_name"
         case vipType = "vip_type"
     }
+}
+
+private struct BaiduQuotaResponse: Decodable {
+    let errno: Int?
+    let errmsg: String?
+    let total: Int64?
+    let used: Int64?
 }
 
 private struct BaiduFileListResponse: Decodable {

@@ -2,6 +2,7 @@ import SwiftUI
 
 enum SidebarTab: String, CaseIterable, Identifiable {
     case home = "首页"
+    case search = "搜索"
     case movies = "电影"
     case tvShows = "剧集"
     case favorites = "我的收藏"
@@ -14,6 +15,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .home: return "sparkles.tv.fill"
+        case .search: return "magnifyingglass"
         case .movies: return "film.fill"
         case .tvShows: return "tv.fill"
         case .favorites: return "heart.fill"
@@ -28,12 +30,14 @@ struct RootNavigationView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var selectedTab: SidebarTab? = .home
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var navigationPath = NavigationPath()
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $selectedTab) {
                 Section("媒体库") {
                     sidebarRow(.home)
+                    sidebarRow(.search)
                     sidebarRow(.movies, badge: store.movies.count)
                     sidebarRow(.tvShows, badge: store.tvShows.count)
                     sidebarRow(.favorites, badge: store.favorites.count)
@@ -47,6 +51,17 @@ struct RootNavigationView: View {
             }
             .listStyle(.sidebar)
             .navigationTitle("CineHub")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        selectedTab = .search
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .help("全局搜索 (⌘F)")
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 if store.isScanning {
                     HStack(spacing: 8) {
@@ -66,20 +81,40 @@ struct RootNavigationView: View {
                 }
             }
         } detail: {
-            NavigationStack {
+            NavigationStack(path: $navigationPath) {
                 detailContent
                     .background(CineLiquidBackground())
             }
         }
+        .onChange(of: selectedTab) { _, _ in
+            if !navigationPath.isEmpty {
+                navigationPath = NavigationPath()
+            }
+        }
         .navigationSplitViewStyle(.balanced)
         .tint(CineTheme.accent)
+        .background {
+            // Ensures ⌘F works even when the sidebar column is collapsed in full-screen detail view
+            Button("全局搜索") {
+                selectedTab = .search
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder
     private var detailContent: some View {
         switch selectedTab ?? .home {
         case .home:
-            HomeView(onOpenSources: { selectedTab = .sources })
+            HomeView(
+                onOpenSources: { selectedTab = .sources },
+                onOpenSearch: { selectedTab = .search }
+            )
+        case .search:
+            SearchHubView()
         case .movies:
             MediaGridView(title: "电影", items: store.movies)
         case .tvShows:

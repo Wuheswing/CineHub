@@ -148,9 +148,16 @@ enum MediaSeriesGrouping {
     }
 
     static func extractSeasonHint(from text: String) -> Int? {
-        if let m = firstMatch(pattern: #"(?i)(?:^|[\s._\-\(\[（【])(?:season|s)[\s._-]*(\d{1,2})(?:$|[\s._\-\)\]）】])"#, in: text),
-           let num = parseNumberToken(m.groups[0]) {
-            return num
+        if let m = firstMatch(pattern: #"(?i)(?:^|[\s._\-\(\[（【])(?:season|s)[\s._-]*(\d{1,2})(?:$|[\s._\-\)\]）】])"#, in: text) {
+            if let raw = m.groups.first, let intVal = Int(raw), intVal == 0 {
+                return 0
+            }
+            if let num = parseNumberToken(m.groups[0]) {
+                return num
+            }
+        }
+        if firstMatch(pattern: #"第\s*[0零]\s*季"#, in: text) != nil {
+            return 0
         }
         if let m = firstMatch(pattern: #"第\s*([一二三四五六七八九十两\d]{1,3})\s*[季部篇]"#, in: text),
            let num = parseNumberToken(m.groups[0]) {
@@ -159,6 +166,13 @@ enum MediaSeriesGrouping {
         if let m = firstMatch(pattern: #"(?i)(?:^|[\s._\-\(\[（【])(?:part|pt\.?)[\s._-]*(\d{1,2}|[ivx]+|one|two|three|four|five)(?:$|[\s._\-\)\]）】])"#, in: text),
            let num = parseNumberToken(m.groups[0]) {
             return num
+        }
+        // Specials / OVA / OAD / SP / 特别篇 / 番外 -> Season 0 (match whole token or trailing folder tag)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if firstMatch(pattern: #"(?i)^(?:specials?|sp|sps|ova|oad)(?:[\s._-]*\d{1,2})?$"#, in: trimmed) != nil
+            || firstMatch(pattern: #"(?i)(?:^|[\s._\-\(\[（【])(?:specials|sp|ova|oad)(?:$|[\s._\-\)\]）】])"#, in: trimmed) != nil
+            || firstMatch(pattern: #"(?:特别篇|番外篇?)"#, in: trimmed) != nil {
+            return 0
         }
         return nil
     }
@@ -220,23 +234,27 @@ enum MediaSeriesGrouping {
 
             didChange = true
 
-            // Pick richest entry as primary (prefer scraped TMDB metadata, poster, earliest season, largest episode list)
+            // Pick richest entry as primary (prefer manual match, scraped TMDB metadata, poster, earliest non-special season, largest episode list)
             let sortedCluster = cluster.sorted { lhs, rhs in
+                if lhs.item.isManualMatch != rhs.item.isManualMatch { return lhs.item.isManualMatch }
                 let lhsHasTMDB = lhs.item.tmdbID != nil
                 let rhsHasTMDB = rhs.item.tmdbID != nil
                 if lhsHasTMDB != rhsHasTMDB { return lhsHasTMDB }
                 let lhsHasPoster = lhs.item.posterURL != nil
                 let rhsHasPoster = rhs.item.posterURL != nil
                 if lhsHasPoster != rhsHasPoster { return lhsHasPoster }
-                let lhsSeason = lhs.sig.seasonHint ?? lhs.item.seasonNumbers.first ?? 99
-                let rhsSeason = rhs.sig.seasonHint ?? rhs.item.seasonNumbers.first ?? 99
+                let rawLhsSeason = lhs.sig.seasonHint ?? lhs.item.seasonNumbers.first(where: { $0 > 0 }) ?? lhs.item.seasonNumbers.first ?? 99
+                let rawRhsSeason = rhs.sig.seasonHint ?? rhs.item.seasonNumbers.first(where: { $0 > 0 }) ?? rhs.item.seasonNumbers.first ?? 99
+                // Treat Season 0 (特别篇) as lower priority than Season 1+
+                let lhsSeason = rawLhsSeason == 0 ? 98 : rawLhsSeason
+                let rhsSeason = rawRhsSeason == 0 ? 98 : rawRhsSeason
                 if lhsSeason != rhsSeason { return lhsSeason < rhsSeason }
                 return lhs.item.episodes.count > rhs.item.episodes.count
             }
 
             var primary = sortedCluster[0].item
             let primaryCleanTitle = sortedCluster[0].sig.cleanTitle
-            if !primaryCleanTitle.isEmpty && primary.title != primaryCleanTitle {
+            if !primary.isManualMatch && !primaryCleanTitle.isEmpty && primary.title != primaryCleanTitle {
                 primary.title = primaryCleanTitle
             }
 
@@ -281,6 +299,7 @@ enum MediaSeriesGrouping {
                 }
                 if primary.originalTitle == nil { primary.originalTitle = other.originalTitle }
                 if primary.tagline == nil { primary.tagline = other.tagline }
+                if primary.director == nil { primary.director = other.director }
                 if primary.rating == nil || (other.rating ?? 0) > (primary.rating ?? 0) {
                     primary.rating = other.rating
                 }
@@ -296,6 +315,9 @@ enum MediaSeriesGrouping {
                 }
                 if other.isFavorite {
                     primary.isFavorite = true
+                }
+                if other.isManualMatch {
+                    primary.isManualMatch = true
                 }
                 for g in other.genres where !genresSet.contains(g) { genresSet.append(g) }
                 for c in other.cast where !castSet.contains(c) { castSet.append(c) }
@@ -320,9 +342,14 @@ enum MediaSeriesGrouping {
         _ a: (item: MediaItem, sig: TVSeriesSignature),
         _ b: (item: MediaItem, sig: TVSeriesSignature)
     ) -> Bool {
-        // Exact TMDB TV show match always merges
+        // Exact TMDB TV show match always merges (even when manually matched)
         if let idA = a.item.tmdbID, let idB = b.item.tmdbID, idA == idB {
             return true
+        }
+
+        // Respect manual match: never auto-merge solely by unscraped title heuristics
+        if a.item.isManualMatch || b.item.isManualMatch {
+            return false
         }
 
         // Canonical clean title must match (non-empty)
@@ -330,10 +357,10 @@ enum MediaSeriesGrouping {
             return false
         }
 
-        // Different non-nil TMDB IDs: only merge if at least one explicitly indicates a season/part
+        // Different non-nil TMDB IDs: only merge if at least one explicitly indicates a season/part > 1
         if let idA = a.item.tmdbID, let idB = b.item.tmdbID, idA != idB {
-            let aHasSeasonMarker = (a.sig.seasonHint != nil) || a.item.seasonNumbers.contains(where: { $0 > 1 })
-            let bHasSeasonMarker = (b.sig.seasonHint != nil) || b.item.seasonNumbers.contains(where: { $0 > 1 })
+            let aHasSeasonMarker = ((a.sig.seasonHint ?? 0) > 1) || a.item.seasonNumbers.contains(where: { $0 > 1 })
+            let bHasSeasonMarker = ((b.sig.seasonHint ?? 0) > 1) || b.item.seasonNumbers.contains(where: { $0 > 1 })
             return aHasSeasonMarker || bHasSeasonMarker
         }
 
@@ -353,12 +380,14 @@ enum MediaSeriesGrouping {
 
     private static func reassignSeasonIfNeeded(episodes: [EpisodeItem], seasonHint: Int?) -> [EpisodeItem] {
         guard !episodes.isEmpty else { return episodes }
+        // Never relabel Season 0 (特别篇) episodes into Season 2+
         let allCurrentlyS1 = episodes.allSatisfy { $0.seasonNumber == 1 }
         guard allCurrentlyS1 else { return episodes }
 
         // If title itself explicitly says Season 2/3/..., relabel uniformly (keeping EpisodeItem.id intact)
         if let hint = seasonHint, hint > 1 {
             return episodes.map { ep in
+                guard ep.seasonNumber != 0 else { return ep }
                 var copy = ep
                 copy.seasonNumber = hint
                 return copy
@@ -367,6 +396,7 @@ enum MediaSeriesGrouping {
 
         // Otherwise infer per-episode from folder name if it contains a season hint > 1
         return episodes.map { ep in
+            guard ep.seasonNumber != 0 else { return ep }
             var copy = ep
             let parent = ((ep.filePath as NSString).deletingLastPathComponent as NSString).lastPathComponent
             let grandParent = (((ep.filePath as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent as NSString).lastPathComponent
@@ -537,6 +567,10 @@ enum MediaSeriesGrouping {
                 } else {
                     displayBaseTitle = fallbackSig.baseTitle
                 }
+            } else if movie.isManualMatch {
+                // Respect manual match: never group by loose title-stem heuristics
+                groupKey = "solo_\(movie.id)"
+                displayBaseTitle = movie.title
             } else if let mappedTMDBKey = nameToTMDBKey[fallbackSig.canonicalKey] {
                 groupKey = mappedTMDBKey
                 displayBaseTitle = fallbackSig.baseTitle
@@ -646,7 +680,9 @@ enum MediaSeriesGrouping {
                 collectionPosterURL: sortedMovies.compactMap(\.collectionPosterURL).first,
                 collectionBackdropURL: sortedMovies.compactMap(\.collectionBackdropURL).first,
                 seriesInstallments: sortedMovies,
-                directStreamURL: nil
+                directStreamURL: nil,
+                director: sortedMovies.compactMap(\.director).first,
+                isManualMatch: false
             )
             resultMovies.append(seriesItem)
         }

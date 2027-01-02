@@ -29,12 +29,22 @@ struct SettingsView: View {
     @State private var showBackupImporter = false
     @State private var exportDocument = CineHubBackupDocument()
 
+    @State private var artworkCacheBytes: Int64 = 0
+    @State private var isClearingArtworkCache = false
+
     private var activeEngineLabel: String {
         #if canImport(MobileVLCKit)
         return "MobileVLCKit (FFmpeg / VLC 全能硬解：MKV / HDR / ASS / 多音轨)"
         #else
-        return "Native AVPlayer (轻量版 · 可一键调用 Infuse/VLC)"
+        return "Native AVPlayer (轻量版 · 可一键调用 Infuse/VLC/nPlayer)"
         #endif
+    }
+
+    private var formattedArtworkCacheSize: String {
+        if artworkCacheBytes <= 0 {
+            return "0 MB"
+        }
+        return ByteCountFormatter.string(fromByteCount: artworkCacheBytes, countStyle: .file)
     }
 
     var body: some View {
@@ -49,7 +59,7 @@ struct SettingsView: View {
                 }
 
                 Toggle("开启硬件解码 (VideoToolbox)", isOn: $store.settings.hardwareDecode)
-                Toggle("剧集播放完毕自动连播下一集", isOn: $store.settings.autoPlayNextEpisode)
+                Toggle("剧集 / 系列播放完毕自动连播下一项", isOn: $store.settings.autoPlayNextEpisode)
 
                 Picker("默认播放倍速", selection: $store.settings.defaultPlaybackRate) {
                     Text("0.75x").tag(0.75)
@@ -59,6 +69,26 @@ struct SettingsView: View {
                     Text("2.0x").tag(2.0)
                 }
 
+                Picker("双击快进 / 快退秒数", selection: $store.settings.doubleTapSeekSeconds) {
+                    Text("5 秒").tag(5)
+                    Text("10 秒").tag(10)
+                    Text("15 秒").tag(15)
+                    Text("30 秒").tag(30)
+                }
+
+                Picker("长按倍速推进", selection: $store.settings.longPressPlaybackRate) {
+                    Text("1.5x").tag(1.5)
+                    Text("2.0x").tag(2.0)
+                    Text("3.0x").tag(3.0)
+                }
+
+                Picker("跳过片头秒数", selection: $store.settings.skipIntroSeconds) {
+                    Text("60 秒").tag(60)
+                    Text("85 秒").tag(85)
+                    Text("90 秒").tag(90)
+                    Text("120 秒").tag(120)
+                }
+
                 Picker("启动与跳转缓冲预读", selection: $store.settings.startupBufferSeconds) {
                     Text("1.0 秒（极速起播）").tag(1.0)
                     Text("2.0 秒（推荐均衡）").tag(2.0)
@@ -66,9 +96,45 @@ struct SettingsView: View {
                     Text("5.0 秒（高码率大文件）").tag(5.0)
                 }
             } header: {
-                Text("播放器设置")
+                Text("播放器与手势操控设置")
             } footer: {
-                Text("缓冲预读越小，起播和拖动进度条后恢复画面越快；网络波动较大时可适当调高。优先 FFmpeg 内核可直接硬解 MKV、多音轨及外挂/内封 ASS 字幕。")
+                Text("播放界面支持左半屏上下滑动调亮度、右半屏上下滑动调音量、水平拖动精细预览进度、左右分区双击快进快退以及长按倍速推进。")
+            }
+
+            Section {
+                Picker("默认海报墙尺寸", selection: $store.settings.posterDensity) {
+                    ForEach(PosterDensity.allCases) { density in
+                        Text(density.displayName).tag(density)
+                    }
+                }
+
+                Toggle("合并同系列电影与多季剧集", isOn: $store.settings.mergeSeriesItems)
+
+                HStack {
+                    Label("本地海报图片缓存", systemImage: "photo.stack")
+                    Spacer()
+                    Text(formattedArtworkCacheSize)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(CineTheme.textSecondary)
+                }
+
+                Button {
+                    clearArtworkDiskAndMemoryCache()
+                } label: {
+                    HStack {
+                        Label("清理海报图片缓存", systemImage: "sparkles")
+                        if isClearingArtworkCache {
+                            Spacer()
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(isClearingArtworkCache)
+            } header: {
+                Text("海报墙与图片缓存")
+            } footer: {
+                Text("CineHub 采用内存 + 磁盘双级缩略图缓存加速海报墙滚动加载；清理缓存不会丢失任何影片元数据或观看记录。")
             }
 
             Section {
@@ -97,12 +163,10 @@ struct SettingsView: View {
                     value: $store.settings.scanMaxDepth,
                     in: 1...20
                 )
-
-                Toggle("合并同系列电影与多季剧集", isOn: $store.settings.mergeSeriesItems)
             } header: {
                 Text("TMDB 海报墙刮削设置")
             } footer: {
-                Text("开启合并后，同系列多部电影（如《流浪地球》1/2、《指环王》1~3）与多季剧集将只显示一个主目录，点进详情页即可按部/季选择。国内网络环境可替换上方 API/图片反代域名。")
+                Text("若个别影片自动识别有偏差，可在海报卡片长按菜单或影片详情页使用「手动匹配 TMDB」可视化搜索纠偏并永久锁定。国内网络环境可替换上方 API/图片反代域名。")
             }
 
             Section {
@@ -171,13 +235,17 @@ struct SettingsView: View {
             }
 
             Section("关于 CineHub") {
-                LabeledContent("版本", value: "1.0.0 (iPadOS 原生 SwiftUI)")
+                LabeledContent("版本", value: "1.1.0 (iPadOS 原生 SwiftUI)")
                 LabeledContent("支持片源", value: "WebDAV (AList / OpenList / NAS) · 百度网盘")
+                LabeledContent("外部播放器联动", value: "Infuse · VLC · nPlayer · SenPlayer · Fileball")
             }
         }
         .scrollContentBackground(.hidden)
         .background(CineLiquidBackground())
         .navigationTitle("设置")
+        .task {
+            await refreshArtworkCacheSize()
+        }
         .onAppear {
             if !didLoadSecret {
                 didLoadSecret = true
@@ -218,6 +286,20 @@ struct SettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("不会删除你已添加的 WebDAV 和百度网盘连接配置。")
+        }
+    }
+
+    private func refreshArtworkCacheSize() async {
+        artworkCacheBytes = await ArtworkCache.diskCacheSizeBytes()
+    }
+
+    private func clearArtworkDiskAndMemoryCache() {
+        isClearingArtworkCache = true
+        Task {
+            await ArtworkCache.clearAll()
+            artworkCacheBytes = await ArtworkCache.diskCacheSizeBytes()
+            isClearingArtworkCache = false
+            store.alertMessage = "已成功清理本地海报与剧照图片缓存。"
         }
     }
 

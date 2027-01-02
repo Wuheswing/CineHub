@@ -122,6 +122,37 @@ final class LibraryStore: ObservableObject {
         return installments.first
     }
 
+    // MARK: - Playlist & Sibling Helpers
+
+    func allEpisodes(for itemID: String) -> [EpisodeItem] {
+        if let displayed = displayItems.first(where: { $0.id == itemID }), !displayed.episodes.isEmpty {
+            return displayed.sortedEpisodes
+        }
+        if let raw = items.first(where: { $0.id == itemID }) {
+            return raw.sortedEpisodes
+        }
+        return []
+    }
+
+    func seriesSiblings(for itemID: String) -> [MediaItem] {
+        for entry in displayItems where entry.isMovieSeries {
+            guard let installments = entry.seriesInstallments else { continue }
+            if entry.id == itemID || installments.contains(where: { $0.id == itemID }) {
+                return installments
+            }
+        }
+        return []
+    }
+
+    func nextMovieInstallment(after movieID: String) -> MediaItem? {
+        let siblings = seriesSiblings(for: movieID)
+        guard let idx = siblings.firstIndex(where: { $0.id == movieID }),
+              idx + 1 < siblings.count else {
+            return nil
+        }
+        return siblings[idx + 1]
+    }
+
     private func consolidateTVSeriesIfNeeded() {
         let result = MediaSeriesGrouping.consolidateTVShows(in: items)
         guard result.didChange else { return }
@@ -169,6 +200,152 @@ final class LibraryStore: ObservableObject {
                 let ep = prog.episodeID.flatMap { epID in item.episodes.first(where: { $0.id == epID }) }
                 return (item, ep, prog)
             }
+    }
+
+    // MARK: - Watched Status & History Management
+
+    func isItemWatched(_ item: MediaItem) -> Bool {
+        let resolved = resolvedItem(for: item)
+        if resolved.isMovieSeries, let installments = resolved.seriesInstallments {
+            guard !installments.isEmpty else { return false }
+            return installments.allSatisfy { progressMap[$0.id]?.isCompleted == true }
+        }
+        if resolved.type == .tvShow {
+            guard !resolved.episodes.isEmpty else { return false }
+            return resolved.episodes.allSatisfy { progressMap[$0.id]?.isCompleted == true }
+        }
+        return progressMap[resolved.id]?.isCompleted == true
+    }
+
+    func markItemWatched(_ item: MediaItem, watched: Bool) {
+        let resolved = resolvedItem(for: item)
+        let now = Date()
+
+        if resolved.isMovieSeries, let installments = resolved.seriesInstallments {
+            for movie in installments {
+                if watched {
+                    let dur = max(Double((movie.runtimeMinutes ?? 90) * 60), progressMap[movie.id]?.durationSeconds ?? 5400)
+                    progressMap[movie.id] = PlaybackProgress(
+                        mediaKey: movie.id,
+                        mediaItemID: movie.id,
+                        episodeID: nil,
+                        positionSeconds: dur,
+                        durationSeconds: dur,
+                        updatedAt: now,
+                        isCompleted: true
+                    )
+                } else {
+                    progressMap.removeValue(forKey: movie.id)
+                }
+            }
+            persistProgress()
+            return
+        }
+
+        if resolved.type == .tvShow {
+            let show = items.first(where: { $0.id == resolved.id }) ?? resolved
+            for ep in show.episodes {
+                if watched {
+                    let dur = max(
+                        Double((ep.runtimeMinutes ?? show.runtimeMinutes ?? 45) * 60),
+                        progressMap[ep.id]?.durationSeconds ?? 2700
+                    )
+                    progressMap[ep.id] = PlaybackProgress(
+                        mediaKey: ep.id,
+                        mediaItemID: show.id,
+                        episodeID: ep.id,
+                        positionSeconds: dur,
+                        durationSeconds: dur,
+                        updatedAt: now,
+                        isCompleted: true
+                    )
+                } else {
+                    progressMap.removeValue(forKey: ep.id)
+                }
+            }
+            if !watched {
+                progressMap.removeValue(forKey: show.id)
+            }
+            persistProgress()
+            return
+        }
+
+        if watched {
+            let dur = max(Double((resolved.runtimeMinutes ?? 90) * 60), progressMap[resolved.id]?.durationSeconds ?? 5400)
+            progressMap[resolved.id] = PlaybackProgress(
+                mediaKey: resolved.id,
+                mediaItemID: resolved.id,
+                episodeID: nil,
+                positionSeconds: dur,
+                durationSeconds: dur,
+                updatedAt: now,
+                isCompleted: true
+            )
+        } else {
+            progressMap.removeValue(forKey: resolved.id)
+        }
+        persistProgress()
+    }
+
+    func markSeasonWatched(season: Int, in item: MediaItem, watched: Bool) {
+        let show = items.first(where: { $0.id == item.id }) ?? resolvedItem(for: item)
+        let seasonEps = show.episodes.filter { $0.seasonNumber == season }
+        guard !seasonEps.isEmpty else { return }
+
+        let now = Date()
+        for ep in seasonEps {
+            if watched {
+                let dur = max(
+                    Double((ep.runtimeMinutes ?? show.runtimeMinutes ?? 45) * 60),
+                    progressMap[ep.id]?.durationSeconds ?? 2700
+                )
+                progressMap[ep.id] = PlaybackProgress(
+                    mediaKey: ep.id,
+                    mediaItemID: show.id,
+                    episodeID: ep.id,
+                    positionSeconds: dur,
+                    durationSeconds: dur,
+                    updatedAt: now,
+                    isCompleted: true
+                )
+            } else {
+                progressMap.removeValue(forKey: ep.id)
+            }
+        }
+        persistProgress()
+    }
+
+    func markEpisodeWatched(_ episode: EpisodeItem, in item: MediaItem, watched: Bool) {
+        let ownerID = items.first(where: { $0.id == item.id })?.id ?? item.id
+        if watched {
+            let dur = max(
+                Double((episode.runtimeMinutes ?? item.runtimeMinutes ?? 45) * 60),
+                progressMap[episode.id]?.durationSeconds ?? 2700
+            )
+            progressMap[episode.id] = PlaybackProgress(
+                mediaKey: episode.id,
+                mediaItemID: ownerID,
+                episodeID: episode.id,
+                positionSeconds: dur,
+                durationSeconds: dur,
+                updatedAt: Date(),
+                isCompleted: true
+            )
+        } else {
+            progressMap.removeValue(forKey: episode.id)
+        }
+        persistProgress()
+    }
+
+    func removeProgress(forMediaKey key: String) {
+        guard progressMap.removeValue(forKey: key) != nil else { return }
+        persistProgress()
+    }
+
+    func clearWatchHistory() {
+        guard !progressMap.isEmpty else { return }
+        progressMap.removeAll()
+        persistProgress()
     }
 
     // MARK: - Source Management
@@ -299,7 +476,228 @@ final class LibraryStore: ObservableObject {
         updateSource(updated)
     }
 
-    // MARK: - Scanning & TMDB Scraping
+    func removeLibraryFolder(_ folderPath: String, from source: MediaSource) {
+        guard var updated = sources.first(where: { $0.id == source.id }) else { return }
+        updated.libraryFolders.removeAll { $0 == folderPath }
+        updateSource(updated)
+    }
+
+    // MARK: - Manual TMDB Match & Metadata Refresh
+
+    func searchTMDBCandidates(
+        query: String,
+        year: Int? = nil,
+        mediaType: MediaType? = nil
+    ) async -> [TMDBCandidate] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let tmdb = TMDBService(settings: settings)
+        return await tmdb.searchCandidates(query: trimmed, year: year, mediaType: mediaType)
+    }
+
+    func applyManualTMDBMatch(for item: MediaItem, candidate: TMDBCandidate) async throws {
+        let tmdb = TMDBService(settings: settings)
+        guard await tmdb.isConfigured else {
+            throw ProviderError.unauthorized("尚未配置 TMDB API Key，请先在「设置」中填入 TMDB API Key 或 Read Access Token。")
+        }
+
+        guard let meta = await tmdb.fetchMetadataByID(tmdbID: candidate.tmdbID, mediaType: candidate.mediaType) else {
+            throw ProviderError.parsingFailed("无法从 TMDB 获取条目详情 (ID: \(candidate.tmdbID))，请检查网络连接或反代域名。")
+        }
+
+        let targetID: String
+        if item.isMovieSeries, let firstInstallment = item.seriesInstallments?.first {
+            targetID = firstInstallment.id
+        } else {
+            targetID = item.id
+        }
+
+        guard let idx = items.firstIndex(where: { $0.id == targetID }) else {
+            throw ProviderError.fileNotFound("未能在本地媒体库中找到该条目。")
+        }
+
+        var updated = items[idx]
+
+        // Handle cross-type correction cleanly when matching single-file items
+        if updated.type == .movie && candidate.mediaType == .tvShow {
+            if updated.episodes.isEmpty, let fp = updated.filePath {
+                let parsed = MediaFilenameParser.parse(filePath: fp)
+                let seasonNum = parsed.seasonNumber ?? 1
+                let epNum = parsed.episodeNumber ?? 1
+                let epID = "\(updated.id)_S\(seasonNum)E\(epNum)_\(fp.hashValue)"
+                updated.episodes = [
+                    EpisodeItem(
+                        id: epID,
+                        seasonNumber: seasonNum,
+                        episodeNumber: epNum,
+                        title: "第 \(epNum) 集",
+                        overview: nil,
+                        stillURL: nil,
+                        runtimeMinutes: meta.runtimeMinutes,
+                        airDate: nil,
+                        sourceID: updated.sourceID,
+                        filePath: fp,
+                        fsId: updated.fsId,
+                        fileSize: updated.fileSize,
+                        qualityTags: updated.qualityTags,
+                        directStreamURL: updated.directStreamURL
+                    )
+                ]
+                updated.type = .tvShow
+            }
+        } else if updated.type == .tvShow && candidate.mediaType == .movie && updated.episodes.count == 1 {
+            let ep = updated.episodes[0]
+            updated.type = .movie
+            updated.filePath = ep.filePath
+            updated.fsId = ep.fsId
+            updated.fileSize = ep.fileSize
+            if updated.directStreamURL == nil {
+                updated.directStreamURL = ep.directStreamURL
+            }
+            updated.episodes = []
+        }
+
+        applyScrapedMetadata(meta, fallbackPoster: candidate.posterURL, fallbackBackdrop: candidate.backdropURL, fallbackYear: candidate.year, fallbackRating: candidate.rating, to: &updated, markManual: true)
+
+        if updated.type == .tvShow {
+            await refreshEpisodeMetadata(for: &updated, tvID: meta.tmdbID, using: tmdb)
+        }
+
+        items[idx] = updated
+        consolidateTVSeriesIfNeeded()
+        rebuildDisplayItems()
+        persistItems()
+    }
+
+    func refreshMetadata(for item: MediaItem) async {
+        let tmdb = TMDBService(settings: settings)
+        guard await tmdb.isConfigured else {
+            alertMessage = "请先在「设置 → TMDB 海报墙刮削设置」中填入 TMDB API Key。"
+            return
+        }
+
+        if item.isMovieSeries, let installments = item.seriesInstallments, !installments.isEmpty {
+            var refreshedCount = 0
+            for installment in installments {
+                guard let idx = items.firstIndex(where: { $0.id == installment.id }) else { continue }
+                var current = items[idx]
+                let meta: ScrapedMetadata?
+                if let tmdbID = current.tmdbID {
+                    meta = await tmdb.fetchMetadataByID(tmdbID: tmdbID, mediaType: .movie)
+                } else {
+                    meta = await tmdb.scrapeMovie(title: current.title, year: current.year)
+                }
+                if let meta {
+                    applyScrapedMetadata(meta, to: &current, markManual: current.isManualMatch)
+                    items[idx] = current
+                    refreshedCount += 1
+                }
+            }
+            rebuildDisplayItems()
+            persistItems()
+            alertMessage = refreshedCount > 0
+                ? "已刷新「\(item.title)」系列中 \(refreshedCount)/\(installments.count) 部影片的 TMDB 元数据。"
+                : "未能刷新「\(item.title)」系列元数据，请检查网络连接或手动匹配 TMDB。"
+            return
+        }
+
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else {
+            alertMessage = "未找到该影片记录。"
+            return
+        }
+
+        var current = items[idx]
+        let meta: ScrapedMetadata?
+        if let tmdbID = current.tmdbID {
+            meta = await tmdb.fetchMetadataByID(tmdbID: tmdbID, mediaType: current.type)
+        } else if current.type == .tvShow {
+            let sig = MediaSeriesGrouping.extractTVSeriesSignature(title: current.title, originalTitle: current.originalTitle)
+            meta = await tmdb.scrapeTVShow(title: sig.cleanTitle, year: current.year)
+        } else {
+            meta = await tmdb.scrapeMovie(title: current.title, year: current.year)
+        }
+
+        guard let meta else {
+            alertMessage = "未能在 TMDB 找到「\(current.title)」的匹配元数据，建议使用「手动匹配 TMDB」。"
+            return
+        }
+
+        applyScrapedMetadata(meta, to: &current, markManual: current.isManualMatch)
+        if current.type == .tvShow {
+            await refreshEpisodeMetadata(for: &current, tvID: meta.tmdbID, using: tmdb)
+        }
+
+        items[idx] = current
+        consolidateTVSeriesIfNeeded()
+        rebuildDisplayItems()
+        persistItems()
+        alertMessage = "已成功刷新「\(current.title)」的 TMDB 元数据。"
+    }
+
+    private func applyScrapedMetadata(
+        _ meta: ScrapedMetadata,
+        fallbackPoster: String? = nil,
+        fallbackBackdrop: String? = nil,
+        fallbackYear: Int? = nil,
+        fallbackRating: Double? = nil,
+        to item: inout MediaItem,
+        markManual: Bool
+    ) {
+        if item.type == .tvShow && !markManual {
+            item.title = MediaSeriesGrouping.extractTVSeriesSignature(title: meta.title).cleanTitle
+        } else {
+            item.title = meta.title
+        }
+        item.originalTitle = meta.originalTitle
+        if !meta.overview.isEmpty {
+            item.overview = meta.overview
+        }
+        item.year = meta.year ?? fallbackYear ?? item.year
+        item.rating = meta.rating ?? fallbackRating ?? item.rating
+        item.genres = meta.genres
+        item.runtimeMinutes = meta.runtimeMinutes ?? item.runtimeMinutes
+        item.director = meta.director
+        item.cast = meta.cast
+        item.tagline = meta.tagline
+        item.posterURL = meta.posterURL ?? fallbackPoster ?? item.posterURL
+        item.backdropURL = meta.backdropURL ?? fallbackBackdrop ?? item.backdropURL
+        item.collectionID = meta.collectionID
+        item.collectionName = meta.collectionName
+        item.collectionPosterURL = meta.collectionPosterURL
+        item.collectionBackdropURL = meta.collectionBackdropURL
+        item.tmdbID = meta.tmdbID
+        if markManual {
+            item.isManualMatch = true
+        }
+    }
+
+    private func refreshEpisodeMetadata(
+        for show: inout MediaItem,
+        tvID: Int,
+        using tmdb: TMDBService
+    ) async {
+        let uniqueSeasons = Array(Set(show.episodes.map(\.seasonNumber))).sorted()
+        guard !uniqueSeasons.isEmpty else { return }
+
+        var seasonMap: [Int: [Int: ScrapedEpisodeMetadata]] = [:]
+        for season in uniqueSeasons {
+            seasonMap[season] = await tmdb.fetchSeasonEpisodes(tvID: tvID, seasonNumber: season)
+        }
+
+        for idx in show.episodes.indices {
+            let s = show.episodes[idx].seasonNumber
+            let e = show.episodes[idx].episodeNumber
+            if let epMeta = seasonMap[s]?[e] {
+                show.episodes[idx].title = epMeta.title
+                show.episodes[idx].overview = epMeta.overview
+                show.episodes[idx].stillURL = epMeta.stillURL
+                show.episodes[idx].runtimeMinutes = epMeta.runtimeMinutes
+                show.episodes[idx].airDate = epMeta.airDate
+            }
+        }
+    }
+
+    // MARK: - Scanning & Bounded 4-Way Concurrent TMDB Scraping
 
     func cancelScan() {
         activeScanTask?.cancel()
@@ -332,6 +730,34 @@ final class LibraryStore: ObservableObject {
         activeScanTask = nil
     }
 
+    private struct TVScrapeQueryKey: Hashable, Sendable {
+        let cleanTitle: String
+        let canonicalKey: String
+        let year: Int?
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(canonicalKey)
+            hasher.combine(year)
+        }
+
+        static func == (lhs: TVScrapeQueryKey, rhs: TVScrapeQueryKey) -> Bool {
+            lhs.canonicalKey == rhs.canonicalKey && lhs.year == rhs.year
+        }
+    }
+
+    private struct SeasonScrapeQueryKey: Hashable, Sendable {
+        let tvID: Int
+        let seasonNumber: Int
+    }
+
+    private struct IndexedScanEntry {
+        let index: Int
+        let file: RemoteFileItem
+        let parsed: ParsedMediaInfo
+        let tvSignature: MediaSeriesGrouping.TVSeriesSignature?
+        let tvQueryKey: TVScrapeQueryKey?
+    }
+
     private func performScanFolder(path: String, in source: MediaSource) async {
         isScanning = true
         scanProgress = 0.05
@@ -360,8 +786,9 @@ final class LibraryStore: ObservableObject {
                 return
             }
 
+            let maxConcurrency = 4
             let tmdb = TMDBService(settings: settings)
-            let total = Double(videoFiles.count)
+            let totalFiles = videoFiles.count
             var mergedItems = items
             var tvShowsByKey: [String: MediaItem] = [:]
 
@@ -390,106 +817,206 @@ final class LibraryStore: ObservableObject {
                 persistItems()
             }
 
-            var processedCount = 0
+            // Step 1: Parse filenames & separate TV episodes vs Movies
+            var tvEntries: [IndexedScanEntry] = []
+            var movieEntries: [IndexedScanEntry] = []
+            var uniqueTVQueries: [TVScrapeQueryKey] = []
+            var seenTVQuerySet: Set<TVScrapeQueryKey> = []
 
             for (idx, file) in videoFiles.enumerated() {
-                if Task.isCancelled { break }
-                processedCount = idx + 1
-                scanProgress = 0.15 + 0.82 * (Double(idx) / max(total, 1))
-                scanStatusMessage = "正在入库刮削 (\(idx + 1)/\(videoFiles.count))：\(file.name)"
-
                 let parsed = MediaFilenameParser.parse(filePath: file.path)
-
                 if parsed.mediaType == .tvShow {
-                    let tvSig = MediaSeriesGrouping.extractTVSeriesSignature(title: parsed.cleanTitle)
-                    let scraped = await tmdb.scrapeTVShow(title: tvSig.cleanTitle, year: parsed.year)
-                    let showKey: String
-                    if let tmdbID = scraped?.tmdbID {
-                        showKey = "tv_tmdb_\(tmdbID)"
-                    } else {
-                        showKey = "tv_\(source.id.uuidString)_\(tvSig.canonicalKey.isEmpty ? tvSig.cleanTitle.lowercased() : tvSig.canonicalKey)"
-                    }
-
-                    let seasonNum = parsed.seasonNumber ?? 1
-                    let epNum = parsed.episodeNumber ?? 1
-
-                    var epTitle = "第 \(epNum) 集"
-                    var epOverview: String?
-                    var epStill: String?
-                    var epRuntime: Int?
-                    var epAirDate: String?
-
-                    if let tmdbID = scraped?.tmdbID {
-                        let seasonEps = await tmdb.fetchSeasonEpisodes(tvID: tmdbID, seasonNumber: seasonNum)
-                        if let meta = seasonEps[epNum] {
-                            epTitle = meta.title
-                            epOverview = meta.overview
-                            epStill = meta.stillURL
-                            epRuntime = meta.runtimeMinutes
-                            epAirDate = meta.airDate
-                        }
-                    }
-
-                    let episodeID = "\(showKey)_S\(seasonNum)E\(epNum)_\(file.path.hashValue)"
-                    let episode = EpisodeItem(
-                        id: episodeID,
-                        seasonNumber: seasonNum,
-                        episodeNumber: epNum,
-                        title: epTitle,
-                        overview: epOverview,
-                        stillURL: epStill,
-                        runtimeMinutes: epRuntime,
-                        airDate: epAirDate,
-                        sourceID: source.id,
-                        filePath: file.path,
-                        fsId: file.fsId,
-                        fileSize: file.size,
-                        qualityTags: parsed.qualityTags,
-                        directStreamURL: nil
+                    let sig = MediaSeriesGrouping.extractTVSeriesSignature(
+                        title: parsed.cleanTitle,
+                        samplePath: file.path
                     )
+                    let keyNorm = sig.canonicalKey.isEmpty ? sig.cleanTitle.lowercased() : sig.canonicalKey
+                    let qKey = TVScrapeQueryKey(cleanTitle: sig.cleanTitle, canonicalKey: keyNorm, year: parsed.year)
+                    if seenTVQuerySet.insert(qKey).inserted {
+                        uniqueTVQueries.append(qKey)
+                    }
+                    tvEntries.append(IndexedScanEntry(
+                        index: idx,
+                        file: file,
+                        parsed: parsed,
+                        tvSignature: sig,
+                        tvQueryKey: qKey
+                    ))
+                } else {
+                    movieEntries.append(IndexedScanEntry(
+                        index: idx,
+                        file: file,
+                        parsed: parsed,
+                        tvSignature: nil,
+                        tvQueryKey: nil
+                    ))
+                }
+            }
 
-                    if var existingShow = tvShowsByKey[showKey] {
-                        if let existingEpIdx = existingShow.episodes.firstIndex(where: { $0.filePath == file.path }) {
-                            existingShow.episodes[existingEpIdx] = episode
-                        } else {
-                            existingShow.episodes.append(episode)
+            var processedCount = 0
+
+            // Step 2: Bounded 4-way concurrent pre-deduplicated TV Show metadata scraping
+            var scrapedTVByQuery: [TVScrapeQueryKey: ScrapedMetadata] = [:]
+            if !uniqueTVQueries.isEmpty && !Task.isCancelled {
+                var nextIdx = 0
+                var completedQueries = 0
+                await withTaskGroup(of: (TVScrapeQueryKey, ScrapedMetadata?).self) { group in
+                    while nextIdx < min(maxConcurrency, uniqueTVQueries.count) {
+                        let query = uniqueTVQueries[nextIdx]
+                        nextIdx += 1
+                        group.addTask {
+                            if Task.isCancelled { return (query, nil) }
+                            let meta = await tmdb.scrapeTVShow(title: query.cleanTitle, year: query.year)
+                            return (query, meta)
                         }
+                    }
+
+                    while let (query, meta) = await group.next() {
+                        completedQueries += 1
+                        if let meta {
+                            scrapedTVByQuery[query] = meta
+                        }
+                        if Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+                        scanStatusMessage = "正在匹配剧集信息 (\(completedQueries)/\(uniqueTVQueries.count))：\(query.cleanTitle)"
+                        scanProgress = 0.10 + 0.18 * (Double(completedQueries) / Double(max(uniqueTVQueries.count, 1)))
+
+                        if nextIdx < uniqueTVQueries.count {
+                            let nextQuery = uniqueTVQueries[nextIdx]
+                            nextIdx += 1
+                            group.addTask {
+                                if Task.isCancelled { return (nextQuery, nil) }
+                                let meta = await tmdb.scrapeTVShow(title: nextQuery.cleanTitle, year: nextQuery.year)
+                                return (nextQuery, meta)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Step 3: Bounded 4-way concurrent pre-deduplicated (tvID, seasonNumber) episode metadata fetch
+            var uniqueSeasonQueries: [SeasonScrapeQueryKey] = []
+            var seenSeasonSet: Set<SeasonScrapeQueryKey> = []
+            for entry in tvEntries {
+                if let qKey = entry.tvQueryKey,
+                   let tvID = scrapedTVByQuery[qKey]?.tmdbID {
+                    let seasonNum = entry.parsed.seasonNumber ?? 1
+                    let sKey = SeasonScrapeQueryKey(tvID: tvID, seasonNumber: seasonNum)
+                    if seenSeasonSet.insert(sKey).inserted {
+                        uniqueSeasonQueries.append(sKey)
+                    }
+                }
+            }
+
+            var seasonMetaByKey: [SeasonScrapeQueryKey: [Int: ScrapedEpisodeMetadata]] = [:]
+            if !uniqueSeasonQueries.isEmpty && !Task.isCancelled {
+                var nextIdx = 0
+                var completedSeasons = 0
+                await withTaskGroup(of: (SeasonScrapeQueryKey, [Int: ScrapedEpisodeMetadata]).self) { group in
+                    while nextIdx < min(maxConcurrency, uniqueSeasonQueries.count) {
+                        let sq = uniqueSeasonQueries[nextIdx]
+                        nextIdx += 1
+                        group.addTask {
+                            if Task.isCancelled { return (sq, [:]) }
+                            let map = await tmdb.fetchSeasonEpisodes(tvID: sq.tvID, seasonNumber: sq.seasonNumber)
+                            return (sq, map)
+                        }
+                    }
+
+                    while let (sq, map) = await group.next() {
+                        completedSeasons += 1
+                        seasonMetaByKey[sq] = map
+                        if Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+                        scanStatusMessage = "正在同步剧集分集元数据 (\(completedSeasons)/\(uniqueSeasonQueries.count))..."
+                        scanProgress = 0.28 + 0.14 * (Double(completedSeasons) / Double(max(uniqueSeasonQueries.count, 1)))
+
+                        if nextIdx < uniqueSeasonQueries.count {
+                            let nextSQ = uniqueSeasonQueries[nextIdx]
+                            nextIdx += 1
+                            group.addTask {
+                                if Task.isCancelled { return (nextSQ, [:]) }
+                                let map = await tmdb.fetchSeasonEpisodes(tvID: nextSQ.tvID, seasonNumber: nextSQ.seasonNumber)
+                                return (nextSQ, map)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Assemble pre-scraped TV episodes without serial network waits
+            for entry in tvEntries {
+                if Task.isCancelled { break }
+                processedCount += 1
+                let file = entry.file
+                let parsed = entry.parsed
+                let tvSig = entry.tvSignature ?? MediaSeriesGrouping.extractTVSeriesSignature(title: parsed.cleanTitle)
+                let scraped = entry.tvQueryKey.flatMap { scrapedTVByQuery[$0] }
+
+                let showKey: String
+                if let tmdbID = scraped?.tmdbID {
+                    showKey = "tv_tmdb_\(tmdbID)"
+                } else {
+                    showKey = "tv_\(source.id.uuidString)_\(tvSig.canonicalKey.isEmpty ? tvSig.cleanTitle.lowercased() : tvSig.canonicalKey)"
+                }
+
+                let seasonNum = parsed.seasonNumber ?? 1
+                let epNum = parsed.episodeNumber ?? 1
+
+                var epTitle = seasonNum == 0 ? "特别篇 \(epNum)" : "第 \(epNum) 集"
+                var epOverview: String?
+                var epStill: String?
+                var epRuntime: Int?
+                var epAirDate: String?
+
+                if let tmdbID = scraped?.tmdbID,
+                   let meta = seasonMetaByKey[SeasonScrapeQueryKey(tvID: tmdbID, seasonNumber: seasonNum)]?[epNum] {
+                    epTitle = meta.title
+                    epOverview = meta.overview
+                    epStill = meta.stillURL
+                    epRuntime = meta.runtimeMinutes
+                    epAirDate = meta.airDate
+                }
+
+                let episodeID = "\(showKey)_S\(seasonNum)E\(epNum)_\(file.path.hashValue)"
+                let episode = EpisodeItem(
+                    id: episodeID,
+                    seasonNumber: seasonNum,
+                    episodeNumber: epNum,
+                    title: epTitle,
+                    overview: epOverview,
+                    stillURL: epStill,
+                    runtimeMinutes: epRuntime,
+                    airDate: epAirDate,
+                    sourceID: source.id,
+                    filePath: file.path,
+                    fsId: file.fsId,
+                    fileSize: file.size,
+                    qualityTags: parsed.qualityTags,
+                    directStreamURL: nil
+                )
+
+                if var existingShow = tvShowsByKey[showKey] {
+                    if let existingEpIdx = existingShow.episodes.firstIndex(where: { $0.filePath == file.path }) {
+                        existingShow.episodes[existingEpIdx] = episode
+                    } else {
+                        existingShow.episodes.append(episode)
+                    }
+                    if !existingShow.isManualMatch {
                         if existingShow.posterURL == nil { existingShow.posterURL = scraped?.posterURL }
                         if existingShow.backdropURL == nil { existingShow.backdropURL = scraped?.backdropURL }
-                        tvShowsByKey[showKey] = existingShow
-                    } else {
-                        let newShow = MediaItem(
-                            id: showKey,
-                            type: .tvShow,
-                            title: MediaSeriesGrouping.extractTVSeriesSignature(title: scraped?.title ?? tvSig.cleanTitle).cleanTitle,
-                            originalTitle: scraped?.originalTitle,
-                            overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中检查 TMDB API Key 或网络代理后重新刮削。",
-                            year: scraped?.year ?? parsed.year,
-                            rating: scraped?.rating,
-                            genres: scraped?.genres ?? [],
-                            runtimeMinutes: scraped?.runtimeMinutes,
-                            tmdbID: scraped?.tmdbID,
-                            posterURL: scraped?.posterURL,
-                            backdropURL: scraped?.backdropURL,
-                            tagline: scraped?.tagline,
-                            cast: scraped?.cast ?? [],
-                            sourceID: source.id,
-                            filePath: nil,
-                            fsId: nil,
-                            fileSize: nil,
-                            qualityTags: parsed.qualityTags,
-                            episodes: [episode],
-                            addedAt: Date()
-                        )
-                        tvShowsByKey[showKey] = newShow
+                        if existingShow.director == nil { existingShow.director = scraped?.director }
                     }
+                    tvShowsByKey[showKey] = existingShow
                 } else {
-                    let scraped = await tmdb.scrapeMovie(title: parsed.cleanTitle, year: parsed.year)
-                    let movieID = "movie_\(source.id.uuidString)_\(file.path)"
-                    let movie = MediaItem(
-                        id: movieID,
-                        type: .movie,
-                        title: scraped?.title ?? parsed.cleanTitle,
+                    var newShow = MediaItem(
+                        id: showKey,
+                        type: .tvShow,
+                        title: MediaSeriesGrouping.extractTVSeriesSignature(title: scraped?.title ?? tvSig.cleanTitle).cleanTitle,
                         originalTitle: scraped?.originalTitle,
                         overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中检查 TMDB API Key 或网络代理后重新刮削。",
                         year: scraped?.year ?? parsed.year,
@@ -502,28 +1029,131 @@ final class LibraryStore: ObservableObject {
                         tagline: scraped?.tagline,
                         cast: scraped?.cast ?? [],
                         sourceID: source.id,
-                        filePath: file.path,
-                        fsId: file.fsId,
-                        fileSize: file.size,
+                        filePath: nil,
+                        fsId: nil,
+                        fileSize: nil,
                         qualityTags: parsed.qualityTags,
-                        episodes: [],
-                        addedAt: Date(),
-                        collectionID: scraped?.collectionID,
-                        collectionName: scraped?.collectionName,
-                        collectionPosterURL: scraped?.collectionPosterURL,
-                        collectionBackdropURL: scraped?.collectionBackdropURL
+                        episodes: [episode],
+                        addedAt: Date()
                     )
-
-                    if let existingIdx = mergedItems.firstIndex(where: { $0.id == movieID }) {
-                        mergedItems[existingIdx] = movie
-                    } else {
-                        mergedItems.append(movie)
-                    }
+                    newShow.director = scraped?.director
+                    tvShowsByKey[showKey] = newShow
                 }
 
-                // Flush incrementally every 10 files so large folders appear live on the poster wall
-                if (idx + 1) % 10 == 0 {
+                if processedCount % 20 == 0 {
+                    scanStatusMessage = "正在入库剧集 (\(processedCount)/\(totalFiles))：\(file.name)"
                     flushIncremental()
+                }
+            }
+
+            if !tvEntries.isEmpty && !Task.isCancelled {
+                flushIncremental()
+            }
+
+            // Step 4: Bounded 4-way concurrent Movie scraping
+            if !movieEntries.isEmpty && !Task.isCancelled {
+                let movieStartBase = tvEntries.isEmpty ? 0.14 : 0.44
+                let movieSpan = 0.98 - movieStartBase
+                var nextMovieIdx = 0
+                var completedMovies = 0
+
+                await withTaskGroup(of: (Int, ScrapedMetadata?).self) { group in
+                    while nextMovieIdx < min(maxConcurrency, movieEntries.count) {
+                        let entry = movieEntries[nextMovieIdx]
+                        let entryOffset = nextMovieIdx
+                        let queryTitle = entry.parsed.cleanTitle
+                        let queryYear = entry.parsed.year
+                        nextMovieIdx += 1
+
+                        group.addTask {
+                            if Task.isCancelled { return (entryOffset, nil) }
+                            let scraped = await tmdb.scrapeMovie(title: queryTitle, year: queryYear)
+                            return (entryOffset, scraped)
+                        }
+                    }
+
+                    while let (entryOffset, scraped) = await group.next() {
+                        if Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+
+                        completedMovies += 1
+                        processedCount += 1
+                        let entry = movieEntries[entryOffset]
+                        let file = entry.file
+                        let parsed = entry.parsed
+                        let movieID = "movie_\(source.id.uuidString)_\(file.path)"
+
+                        if let existingIdx = mergedItems.firstIndex(where: { $0.id == movieID }),
+                           mergedItems[existingIdx].isManualMatch {
+                            var preserved = mergedItems[existingIdx]
+                            preserved.fsId = file.fsId
+                            preserved.fileSize = file.size
+                            if !parsed.qualityTags.isEmpty {
+                                preserved.qualityTags = parsed.qualityTags
+                            }
+                            mergedItems[existingIdx] = preserved
+                        } else {
+                            let wasFavorite = mergedItems.first(where: { $0.id == movieID })?.isFavorite ?? false
+                            var movie = MediaItem(
+                                id: movieID,
+                                type: .movie,
+                                title: scraped?.title ?? parsed.cleanTitle,
+                                originalTitle: scraped?.originalTitle,
+                                overview: scraped?.overview.isEmpty == false ? scraped!.overview : "暂无简介，可在设置中检查 TMDB API Key 或网络代理后重新刮削。",
+                                year: scraped?.year ?? parsed.year,
+                                rating: scraped?.rating,
+                                genres: scraped?.genres ?? [],
+                                runtimeMinutes: scraped?.runtimeMinutes,
+                                tmdbID: scraped?.tmdbID,
+                                posterURL: scraped?.posterURL,
+                                backdropURL: scraped?.backdropURL,
+                                tagline: scraped?.tagline,
+                                cast: scraped?.cast ?? [],
+                                sourceID: source.id,
+                                filePath: file.path,
+                                fsId: file.fsId,
+                                fileSize: file.size,
+                                qualityTags: parsed.qualityTags,
+                                episodes: [],
+                                addedAt: Date(),
+                                isFavorite: wasFavorite,
+                                collectionID: scraped?.collectionID,
+                                collectionName: scraped?.collectionName,
+                                collectionPosterURL: scraped?.collectionPosterURL,
+                                collectionBackdropURL: scraped?.collectionBackdropURL
+                            )
+                            movie.director = scraped?.director
+
+                            if let existingIdx = mergedItems.firstIndex(where: { $0.id == movieID }) {
+                                mergedItems[existingIdx] = movie
+                            } else {
+                                mergedItems.append(movie)
+                            }
+                        }
+
+                        scanProgress = movieStartBase + movieSpan * (Double(completedMovies) / Double(max(movieEntries.count, 1)))
+                        scanStatusMessage = "正在入库刮削 (\(processedCount)/\(totalFiles))：\(file.name)"
+
+                        if completedMovies % 10 == 0 {
+                            flushIncremental()
+                        }
+
+                        if nextMovieIdx < movieEntries.count {
+                            let nextEntry = movieEntries[nextMovieIdx]
+                            let nextOffset = nextMovieIdx
+                            let queryTitle = nextEntry.parsed.cleanTitle
+                            let queryYear = nextEntry.parsed.year
+                            nextMovieIdx += 1
+
+                            group.addTask {
+                                if Task.isCancelled { return (nextOffset, nil) }
+                                let scraped = await tmdb.scrapeMovie(title: queryTitle, year: queryYear)
+                                return (nextOffset, scraped)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -532,7 +1162,7 @@ final class LibraryStore: ObservableObject {
             consolidateTVSeriesIfNeeded()
 
             // Record scanned folder on the source
-            var updatedSource = source
+            var updatedSource = sources.first(where: { $0.id == source.id }) ?? source
             if !updatedSource.libraryFolders.contains(path) {
                 updatedSource.libraryFolders.append(path)
             }
@@ -559,11 +1189,10 @@ final class LibraryStore: ObservableObject {
 
     // MARK: - Playback Preparation
 
-    func play(item: MediaItem, episode: EpisodeItem? = nil) async {
+    func resolvePlaybackRequest(for item: MediaItem, episode: EpisodeItem? = nil) async -> PlaybackRequest? {
         if item.isMovieSeries {
-            guard let targetMovie = nextInstallmentToPlay(for: item) else { return }
-            await play(item: targetMovie, episode: nil)
-            return
+            guard let targetMovie = nextInstallmentToPlay(for: item) else { return nil }
+            return await resolvePlaybackRequest(for: targetMovie, episode: nil)
         }
 
         let targetEpisode = episode ?? (item.type == .tvShow ? nextEpisodeToPlay(for: item) : nil)
@@ -574,7 +1203,7 @@ final class LibraryStore: ObservableObject {
         if let direct = targetEpisode?.directStreamURL ?? item.directStreamURL,
            let url = URL(string: direct) {
             let sub = targetEpisode.map { "\($0.shortCode) · \($0.title)" }
-            activePlayback = PlaybackRequest(
+            return PlaybackRequest(
                 title: item.title,
                 subtitle: sub,
                 url: url,
@@ -585,18 +1214,17 @@ final class LibraryStore: ObservableObject {
                 mediaItemID: item.id,
                 episodeID: targetEpisode?.id
             )
-            return
         }
 
         let sourceID = targetEpisode?.sourceID ?? item.sourceID
         guard let source = sources.first(where: { $0.id == sourceID }) else {
             alertMessage = "找不到该影片对应的媒体源，请检查数据源设置。"
-            return
+            return nil
         }
 
         guard let filePath = targetEpisode?.filePath ?? item.filePath else {
             alertMessage = "该条目缺少可播放文件路径。"
-            return
+            return nil
         }
 
         let fsId = targetEpisode?.fsId ?? item.fsId
@@ -604,7 +1232,7 @@ final class LibraryStore: ObservableObject {
 
         do {
             let provider = MediaProviderFactory.makeProvider(for: source)
-            let req = try await provider.resolvePlayback(
+            return try await provider.resolvePlayback(
                 path: filePath,
                 fsId: fsId,
                 title: item.title,
@@ -614,17 +1242,28 @@ final class LibraryStore: ObservableObject {
                 episodeID: targetEpisode?.id,
                 startTime: savedPos
             )
-            activePlayback = req
         } catch {
             alertMessage = "解析播放地址失败：\(error.localizedDescription)"
+            return nil
         }
     }
 
-    func playRemoteFile(_ file: RemoteFileItem, from source: MediaSource) async {
+    func play(item: MediaItem, episode: EpisodeItem? = nil) async {
+        if let req = await resolvePlaybackRequest(for: item, episode: episode) {
+            activePlayback = req
+        }
+    }
+
+    func playRemoteFile(
+        _ file: RemoteFileItem,
+        inFolderFiles folderFiles: [RemoteFileItem] = [],
+        from source: MediaSource
+    ) async {
         do {
             let provider = MediaProviderFactory.makeProvider(for: source)
             let mediaKey = "raw_\(file.id)"
-            let savedPos = progressMap[mediaKey]?.positionSeconds ?? 0
+            let existingProg = progressMap[mediaKey]
+            let savedPos = (existingProg?.isCompleted == true) ? 0 : (existingProg?.positionSeconds ?? 0)
             let req = try await provider.resolvePlayback(
                 path: file.path,
                 fsId: file.fsId,
@@ -635,7 +1274,21 @@ final class LibraryStore: ObservableObject {
                 episodeID: nil,
                 startTime: savedPos
             )
-            activePlayback = req
+            let videoSiblings = folderFiles.filter(\.isVideoFile)
+            activePlayback = PlaybackRequest(
+                title: req.title,
+                subtitle: req.subtitle,
+                url: req.url,
+                headers: req.headers,
+                externalSubtitles: req.externalSubtitles,
+                startTime: req.startTime,
+                mediaKey: req.mediaKey,
+                mediaItemID: req.mediaItemID,
+                episodeID: req.episodeID,
+                rawSourceID: source.id,
+                rawSiblingFiles: videoSiblings.isEmpty ? (file.isVideoFile ? [file] : []) : videoSiblings,
+                currentRawFilePath: file.path
+            )
         } catch {
             alertMessage = "无法播放该文件：\(error.localizedDescription)"
         }
@@ -672,11 +1325,12 @@ final class LibraryStore: ObservableObject {
         position: Double,
         duration: Double
     ) {
-        guard duration > 10, let itemID = mediaItemID else { return }
+        guard duration > 10 else { return }
+        let resolvedItemID = mediaItemID ?? mediaKey
         let completed = (position / duration) >= 0.92
         let prog = PlaybackProgress(
             mediaKey: mediaKey,
-            mediaItemID: itemID,
+            mediaItemID: resolvedItemID,
             episodeID: episodeID,
             positionSeconds: completed ? duration : position,
             durationSeconds: duration,
@@ -818,6 +1472,10 @@ final class LibraryStore: ObservableObject {
             settings.startupBufferSeconds = backup.settings.startupBufferSeconds
             settings.scanMaxDepth = backup.settings.scanMaxDepth
             settings.mergeSeriesItems = backup.settings.mergeSeriesItems
+            settings.posterDensity = backup.settings.posterDensity
+            settings.doubleTapSeekSeconds = backup.settings.doubleTapSeekSeconds
+            settings.longPressPlaybackRate = backup.settings.longPressPlaybackRate
+            settings.skipIntroSeconds = backup.settings.skipIntroSeconds
 
             for entry in backup.sources where entry.source.type != .demo {
                 if !sources.contains(where: { $0.id == entry.source.id }) {
@@ -985,6 +1643,10 @@ final class LibraryStore: ObservableObject {
         settings.startupBufferSeconds = incoming.startupBufferSeconds
         settings.scanMaxDepth = incoming.scanMaxDepth
         settings.mergeSeriesItems = incoming.mergeSeriesItems
+        settings.posterDensity = incoming.posterDensity
+        settings.doubleTapSeekSeconds = incoming.doubleTapSeekSeconds
+        settings.longPressPlaybackRate = incoming.longPressPlaybackRate
+        settings.skipIntroSeconds = incoming.skipIntroSeconds
 
         if let secret = backup.globalBaiduAppSecret,
            !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1022,9 +1684,10 @@ final class LibraryStore: ObservableObject {
     // MARK: - External iPad Player Deep Link
 
     func openInExternalPlayer(scheme: String, request: PlaybackRequest) {
-        let encoded = request.url.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let rawURLString = request.url.absoluteString
+        let encoded = rawURLString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         let targetString: String
-        switch scheme {
+        switch scheme.lowercased() {
         case "infuse":
             targetString = "infuse://x-callback-url/play?url=\(encoded)"
         case "vlc":
@@ -1033,8 +1696,17 @@ final class LibraryStore: ObservableObject {
             targetString = "senplayer://x-callback-url/play?url=\(encoded)"
         case "fileball":
             targetString = "fileball://play?url=\(encoded)"
+        case "nplayer":
+            let lower = rawURLString.lowercased()
+            if lower.hasPrefix("https://") {
+                targetString = "nplayer-https://" + String(rawURLString.dropFirst("https://".count))
+            } else if lower.hasPrefix("http://") {
+                targetString = "nplayer-http://" + String(rawURLString.dropFirst("http://".count))
+            } else {
+                targetString = "nplayer-\(rawURLString)"
+            }
         default:
-            targetString = request.url.absoluteString
+            targetString = rawURLString
         }
         if let url = URL(string: targetString) {
             UIApplication.shared.open(url)
@@ -1053,133 +1725,137 @@ final class LibraryStore: ObservableObject {
             persistSources()
         }
 
-        let demoItems: [MediaItem] = [
-            MediaItem(
-                id: "demo_big_buck_bunny",
-                type: .movie,
-                title: "大雄兔 (演示片源)",
-                originalTitle: "Big Buck Bunny",
-                overview: "Blender 基金会经典开源 3D 动画短片。你可以直接点击播放体验 CineHub 的 iPad 播放器与断点续播功能，随后在「文件源」中挂载你的 WebDAV 或百度网盘。",
-                year: 2008,
-                rating: 8.4,
-                genres: ["动画", "喜剧", "短片"],
-                runtimeMinutes: 10,
-                tmdbID: nil,
-                posterURL: "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg",
-                backdropURL: "https://peach.blender.org/wp-content/uploads/bbb-splash.png",
-                tagline: "开源高清测试流 · 支持直接播放",
-                cast: ["Blender Institute"],
-                sourceID: demoSource.id,
-                filePath: nil,
-                fsId: nil,
-                fileSize: 158_008_374,
-                qualityTags: ["1080P", "H.264", "演示"],
-                episodes: [],
-                addedAt: Date(),
-                isFavorite: true,
-                directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
-            ),
-            MediaItem(
-                id: "demo_tears_of_steel",
-                type: .movie,
-                title: "钢铁之泪 (科幻演示)",
-                originalTitle: "Tears of Steel",
-                overview: "在未来阿姆斯特丹，一群科学家与战士重聚于旧桥之上，试图用记忆重塑过去以阻止毁灭性的机械危机。",
-                year: 2012,
-                rating: 7.9,
-                genres: ["科幻", "动作"],
-                runtimeMinutes: 12,
-                tmdbID: nil,
-                posterURL: "https://mango.blender.org/wp-content/uploads/2012/09/tears_of_steel_poster.jpg",
-                backdropURL: "https://mango.blender.org/wp-content/uploads/2013/05/01_thom_celia_bridge.jpg",
-                tagline: "高清科幻测试片 · 可测试字幕与倍速",
-                cast: ["Derek de Lint", "Sergio Hasselbaink"],
-                sourceID: demoSource.id,
-                filePath: nil,
-                fsId: nil,
-                fileSize: 185_000_000,
-                qualityTags: ["1080P", "演示"],
-                episodes: [],
-                addedAt: Date().addingTimeInterval(-3600),
-                isFavorite: false,
-                directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
-            ),
-            MediaItem(
-                id: "demo_sintel_series",
-                type: .tvShow,
-                title: "辛特尔历险记 (剧集演示)",
-                originalTitle: "Sintel Anthology",
-                overview: "演示多季多集剧集详情页、选集切换、观看进度条以及自动连播下一集体验。",
-                year: 2010,
-                rating: 8.7,
-                genres: ["奇幻", "冒险", "动画"],
-                runtimeMinutes: 15,
-                tmdbID: nil,
-                posterURL: "https://durian.blender.org/wp-content/uploads/2010/06/05.4b_comp_000272.jpg",
-                backdropURL: "https://durian.blender.org/wp-content/uploads/2010/06/05.4b_comp_000272.jpg",
-                tagline: "多集剧集排版演示",
-                cast: ["Halina Reijn", "Thom Hoffman"],
-                sourceID: demoSource.id,
-                filePath: nil,
-                fsId: nil,
-                fileSize: nil,
-                qualityTags: ["1080P", "剧集演示"],
-                episodes: [
-                    EpisodeItem(
-                        id: "demo_sintel_s1e1",
-                        seasonNumber: 1,
-                        episodeNumber: 1,
-                        title: "启程：寻找鳞片龙",
-                        overview: "孤独的旅人辛特尔踏上穿越雪山与沙漠的旅途，寻找失散的小龙。",
-                        stillURL: "https://durian.blender.org/wp-content/uploads/2010/06/05.4b_comp_000272.jpg",
-                        runtimeMinutes: 15,
-                        airDate: "2010-09-27",
-                        sourceID: demoSource.id,
-                        filePath: "/demo/Sintel.S01E01.mp4",
-                        fsId: nil,
-                        fileSize: 129_000_000,
-                        qualityTags: ["1080P"],
-                        directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4"
-                    ),
-                    EpisodeItem(
-                        id: "demo_sintel_s1e2",
-                        seasonNumber: 1,
-                        episodeNumber: 2,
-                        title: "迷途：大象之梦",
-                        overview: "第二集演示流，可用于测试分集切换与进度独立记忆。",
-                        stillURL: "https://orange.blender.org/wp-content/themes/orange/images/media/gallery/s1_proog.jpg",
-                        runtimeMinutes: 11,
-                        airDate: "2010-10-04",
-                        sourceID: demoSource.id,
-                        filePath: "/demo/Sintel.S01E02.mp4",
-                        fsId: nil,
-                        fileSize: 112_000_000,
-                        qualityTags: ["1080P"],
-                        directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4"
-                    ),
-                    EpisodeItem(
-                        id: "demo_sintel_s2e1",
-                        seasonNumber: 2,
-                        episodeNumber: 1,
-                        title: "重逢：炽焰新章",
-                        overview: "第二季演示分集，展示多季剧集自动归入同一主目录并支持液态玻璃季切换栏。",
-                        stillURL: "https://peach.blender.org/wp-content/uploads/bbb-splash.png",
-                        runtimeMinutes: 10,
-                        airDate: "2012-06-15",
-                        sourceID: demoSource.id,
-                        filePath: "/demo/Sintel.S02E01.mp4",
-                        fsId: nil,
-                        fileSize: 148_000_000,
-                        qualityTags: ["1080P"],
-                        directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
-                    )
-                ],
-                addedAt: Date().addingTimeInterval(-7200),
-                isFavorite: false,
-                directStreamURL: nil
-            )
-        ]
+        var bunny = MediaItem(
+            id: "demo_big_buck_bunny",
+            type: .movie,
+            title: "大雄兔 (演示片源)",
+            originalTitle: "Big Buck Bunny",
+            overview: "Blender 基金会经典开源 3D 动画短片。你可以直接点击播放体验 CineHub 的 iPad 播放器与断点续播功能，随后在「文件源」中挂载你的 WebDAV 或百度网盘。",
+            year: 2008,
+            rating: 8.4,
+            genres: ["动画", "喜剧", "短片"],
+            runtimeMinutes: 10,
+            tmdbID: nil,
+            posterURL: "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg",
+            backdropURL: "https://peach.blender.org/wp-content/uploads/bbb-splash.png",
+            tagline: "开源高清测试流 · 支持直接播放",
+            cast: ["Blender Institute"],
+            sourceID: demoSource.id,
+            filePath: nil,
+            fsId: nil,
+            fileSize: 158_008_374,
+            qualityTags: ["1080P", "H.264", "演示"],
+            episodes: [],
+            addedAt: Date(),
+            isFavorite: true,
+            directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+        )
+        bunny.director = "Sacha Goedegebure"
 
+        var tears = MediaItem(
+            id: "demo_tears_of_steel",
+            type: .movie,
+            title: "钢铁之泪 (科幻演示)",
+            originalTitle: "Tears of Steel",
+            overview: "在未来阿姆斯特丹，一群科学家与战士重聚于旧桥之上，试图用记忆重塑过去以阻止毁灭性的机械危机。",
+            year: 2012,
+            rating: 7.9,
+            genres: ["科幻", "动作"],
+            runtimeMinutes: 12,
+            tmdbID: nil,
+            posterURL: "https://mango.blender.org/wp-content/uploads/2012/09/tears_of_steel_poster.jpg",
+            backdropURL: "https://mango.blender.org/wp-content/uploads/2013/05/01_thom_celia_bridge.jpg",
+            tagline: "高清科幻测试片 · 可测试字幕与倍速",
+            cast: ["Derek de Lint", "Sergio Hasselbaink"],
+            sourceID: demoSource.id,
+            filePath: nil,
+            fsId: nil,
+            fileSize: 185_000_000,
+            qualityTags: ["1080P", "演示"],
+            episodes: [],
+            addedAt: Date().addingTimeInterval(-3600),
+            isFavorite: false,
+            directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
+        )
+        tears.director = "Ian Hubert"
+
+        var sintel = MediaItem(
+            id: "demo_sintel_series",
+            type: .tvShow,
+            title: "辛特尔历险记 (剧集演示)",
+            originalTitle: "Sintel Anthology",
+            overview: "演示多季多集剧集详情页、选集切换、观看进度条以及自动连播下一集体验。",
+            year: 2010,
+            rating: 8.7,
+            genres: ["奇幻", "冒险", "动画"],
+            runtimeMinutes: 15,
+            tmdbID: nil,
+            posterURL: "https://durian.blender.org/wp-content/uploads/2010/06/05.4b_comp_000272.jpg",
+            backdropURL: "https://durian.blender.org/wp-content/uploads/2010/06/05.4b_comp_000272.jpg",
+            tagline: "多集剧集排版演示",
+            cast: ["Halina Reijn", "Thom Hoffman"],
+            sourceID: demoSource.id,
+            filePath: nil,
+            fsId: nil,
+            fileSize: nil,
+            qualityTags: ["1080P", "剧集演示"],
+            episodes: [
+                EpisodeItem(
+                    id: "demo_sintel_s1e1",
+                    seasonNumber: 1,
+                    episodeNumber: 1,
+                    title: "启程：寻找鳞片龙",
+                    overview: "孤独的旅人辛特尔踏上穿越雪山与沙漠的旅途，寻找失散的小龙。",
+                    stillURL: "https://durian.blender.org/wp-content/uploads/2010/06/05.4b_comp_000272.jpg",
+                    runtimeMinutes: 15,
+                    airDate: "2010-09-27",
+                    sourceID: demoSource.id,
+                    filePath: "/demo/Sintel.S01E01.mp4",
+                    fsId: nil,
+                    fileSize: 129_000_000,
+                    qualityTags: ["1080P"],
+                    directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4"
+                ),
+                EpisodeItem(
+                    id: "demo_sintel_s1e2",
+                    seasonNumber: 1,
+                    episodeNumber: 2,
+                    title: "迷途：大象之梦",
+                    overview: "第二集演示流，可用于测试分集切换与进度独立记忆。",
+                    stillURL: "https://orange.blender.org/wp-content/themes/orange/images/media/gallery/s1_proog.jpg",
+                    runtimeMinutes: 11,
+                    airDate: "2010-10-04",
+                    sourceID: demoSource.id,
+                    filePath: "/demo/Sintel.S01E02.mp4",
+                    fsId: nil,
+                    fileSize: 112_000_000,
+                    qualityTags: ["1080P"],
+                    directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4"
+                ),
+                EpisodeItem(
+                    id: "demo_sintel_s2e1",
+                    seasonNumber: 2,
+                    episodeNumber: 1,
+                    title: "重逢：炽焰新章",
+                    overview: "第二季演示分集，展示多季剧集自动归入同一主目录并支持液态玻璃季切换栏。",
+                    stillURL: "https://peach.blender.org/wp-content/uploads/bbb-splash.png",
+                    runtimeMinutes: 10,
+                    airDate: "2012-06-15",
+                    sourceID: demoSource.id,
+                    filePath: "/demo/Sintel.S02E01.mp4",
+                    fsId: nil,
+                    fileSize: 148_000_000,
+                    qualityTags: ["1080P"],
+                    directStreamURL: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
+                )
+            ],
+            addedAt: Date().addingTimeInterval(-7200),
+            isFavorite: false,
+            directStreamURL: nil
+        )
+        sintel.director = "Colin Levy"
+
+        let demoItems: [MediaItem] = [bunny, tears, sintel]
         for demo in demoItems where !items.contains(where: { $0.id == demo.id }) {
             items.append(demo)
         }

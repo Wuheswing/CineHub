@@ -1,33 +1,35 @@
-# CineHub — iPadOS 原生海报墙播放器（类 VidHub）
+# CineHub — iPadOS 原生海报墙播放器（VidHub 级体验）
 
-**CineHub** 是一款专为 **iPadOS 17+** 打造的纯原生 SwiftUI 媒体库与海报墙播放器，内置 **KSPlayer（FFmpeg + AVPlayer 双核）**，支持 **WebDAV（AList / OpenList / NAS）** 与 **百度网盘直连**，并自动通过 **TMDB** 刮削精美海报墙、剧情简介与分季分集信息。
+**CineHub** 是一款专为 **iPadOS 17+** 打造的纯原生 SwiftUI 媒体库与海报墙播放器，内置 **MobileVLCKit（FFmpeg / VLC 全能硬解）+ AVPlayer 双构建形态**，支持 **WebDAV（AList / OpenList / NAS）** 与 **百度网盘直连**，并配备 **TMDB 智能并发刮削 + 手动纠偏匹配**、**双级海报图片缓存** 与 **全手势影院播放器**。
 
 ---
 
 ## 核心功能
 
-- **iPadOS 液态玻璃（Liquid Glass）影院界面**：极光漫反射动态背景、多光学层半透明毛玻璃卡片与镜面高光描边（在 iPadOS 26 上自动启用原生 `.glassEffect`），搭配 `NavigationSplitView` 侧边栏、全幅 Hero 轮播、悬浮液态玻璃控制舱与自适应海报墙。
-- **同系列电影与多季剧集单主目录聚合**：
-  - 结合 TMDB 官方 `belongs_to_collection` 系列合集与中英文片名智能词干识别，将同系列多部电影（2 部及以上）自动合并为一个带层叠玻璃效果的「合集主目录」，点进详情页可按部顺序选择播放与单独管理
-  - 自动将分季/分部存放的多季电视剧合并为同一主剧集（兼容旧库无损迁移并保留单集观看进度），详情页提供横向液态玻璃季切换胶囊栏
-  - 支持在「设置」中随时开关「合并同系列电影与多季剧集」
-- **WebDAV 完整挂载（RFC 4918）**：支持 Basic 认证、递归目录扫描、直接浏览播放以及同目录外挂字幕（`.srt` / `.ass` / `.vtt` / `.ssa`）自动发现，完美适配 **AList / OpenList / 群晖 / 飞牛 NAS**。
-- **百度网盘官方直连（xpan API）**：
-  - 支持直接填入 `Access Token`（可选填 `Refresh Token` 自动续期）
-  - 支持在 App 内通过 `ASWebAuthenticationSession` 拉起百度账号 OAuth 2.0 授权登录
-  - 自动获取直链（`dlink`）并注入 `User-Agent: pan.baidu.com` 播放请求头
-- **智能文件名解析 + TMDB 刮削**：
-  - 自动识别中英文片名、年份、`S01E02` / `第05集` / `EP03`、`4K` / `HDR` / `Dolby Vision` / `REMUX` 标签
-  - 同时兼容 TMDB v3 API Key 与 v4 Bearer Token，并支持自定义国内反代域名
-- **双核播放器 + 外部播放器联动**：
-  - 默认集成 **KSPlayer**（FFmpeg `KSMEPlayer` + 原生 `KSAVPlayer` 双核），原生硬解 MKV / HDR / 多音轨 / ASS 字幕
-  - 同时提供 **Lite 轻量版**（纯原生 `AVPlayer`，打包速度极快）
-  - 播放界面右上角支持一键唤起 iPad 上的 **Infuse / VLC / SenPlayer / Fileball**
-- **配置自动保留与一键迁移**：
-  - 同签名证书卸载重装或覆盖升级时，TMDB API Key、百度网盘默认凭据及媒体源配置自动从 iPadOS Keychain 保险箱无感恢复
-  - 更换签名证书、重签工具或设备时，可在「设置 → 配置备份与跨版本迁移」一键导出/导入备份文件或剪贴板备份码
-  - 支持在 GitHub Actions 中配置可选 Repository Secrets 预置私有凭据（打包时自动注入）
-- **系统级安全存储**：WebDAV 密码、百度网盘 Token 及 SecretKey 均加密存储在 iPadOS Keychain 钥匙串中。
+- **iPadOS 液态玻璃（Liquid Glass）影院界面 & 双级海报缓存**：
+  - 极光漫反射动态背景、多光学层毛玻璃卡片与镜面高光描边（在 iPadOS 26+ 自动启用原生 `.glassEffect`），首页配备自动轮播全幅 Hero 横幅、「高分佳作 (8.0+)」与「4K / HDR 臻彩专区」智能货架以及类型速选栏
+  - 内置 `ArtworkCache` 双级图片缓存（内存 `NSCache` + 磁盘 SHA-256 缩略图下采样缓存），消除滚动闪烁并大幅降低内存占用，支持在设置中查看缓存体积与一键清理
+- **VidHub 级全手势播放器、侧滑选集抽屉与音画同步**：
+  - 默认集成 **MobileVLCKit** 硬解 MKV / HDR / ASS 特效字幕 / 多音轨，同时支持 **Lite 纯原生 AVPlayer** 构建
+  - 全手势操控：左半屏上下滑调屏幕亮度、右半屏上下滑调系统音量、水平滑动精细微调进度、左/中/右分区双击快退/暂停/快进、长按倍速推进（默认 2.0x，可自定义）、防误触锁屏与一键「跳过片头」悬浮胶囊
+  - 播放内右侧滑「选集 / 系列 / 同目录文件」液态玻璃抽屉，支持剧集分季切集、系列电影换部及未刮削目录视频无缝原地连播
+  - 内置字幕延迟与音频延迟微调（`-10s ~ +10s`）、画面比例预设（自适应 / 铺满 / `16:9` / `4:3` / `21:9`）、VLC 音量增强（最高 `200%`）、睡眠定时器与系统控制中心 / 锁屏 `MPNowPlayingInfoCenter` 联动
+  - 详情页与播放页均支持一键唤起 iPad 外部播放器：**Infuse / VLC / nPlayer / SenPlayer / Fileball**
+- **4 路有界并发刮削 + 手动匹配 TMDB 纠偏**：
+  - 升级文件名解析器，兼容动漫字幕组命名（`[SubGroup] Title - 05 [1080p]`）、`S00` / `OVA` / `SP` 特别篇、国产综艺日期期数及中英双语点分片名
+  - 扫描目录时对剧集主信息与分季元数据自动预去重，并以 **4 路有界并发** 极速刮削入库
+  - 支持在海报长按菜单或详情页打开 `TMDBMatchSheet` **手动匹配 TMDB**，可视化浏览候选海报、评分与简介，一键纠偏并永久锁定匹配结果（重扫目录不覆盖）
+- **全局搜索中心（`⌘F`）与多维海报墙 + `A–Z` 拼音索引**：
+  - 侧边栏独立「搜索」中心（支持外接键盘 **`⌘F`** 秒切），全字段检索片名、原名、导演、演员、类型、画质与简介，内置 `全部 / 电影 / 剧集 / 4K·HDR / 未看` 瞬时胶囊与热门标签速选
+  - 海报墙支持观看状态（`全部 / 未看 / 在看 / 已看`）、画质（`4K / HDR / 1080P`）、多片源与类型组合筛选，5 种排序（最近添加 / 评分 / 年份 / 名称 / 文件大小 + 升降序）、`紧凑 / 标准 / 大海报` 三档密度秒切，以及右侧中英文拼音首字母 **`A–Z / #`** 触摸滑动快速定位条
+  - 详情页支持点击导演、演员、类型胶囊联动跳转作品墙，剧集支持 `已看 X / Y 集` 统计、`横向剧照列表 / 紧凑数字选集` 双视图切换、正序/倒序及整季一键标为已看
+- **交互式面包屑文件浏览器、智能外挂字幕与百度网盘容量条**：
+  - 远程目录浏览器提供可点击跳转的交互式路径面包屑（`根目录 > 电影 > 科幻`）、文件排序、`仅看视频` 过滤与原始视频播放进度标识
+  - WebDAV 与百度网盘均支持多语言后缀外挂字幕（`.chs.srt` / `.zh-CN.ass` / `.sc.ass` 等）智能匹配并优先挂载中文字幕
+  - 文件源卡片实时展示百度网盘存储空间配额进度条、已入库影片统计，并支持单独点击或移除已刮削目录标签
+- **配置钥匙串自动保留与跨证书一键迁移**：
+  - 同签名证书卸载重装时，自动从 iPadOS Keychain 保险箱无感恢复 TMDB、百度网盘及 WebDAV 凭据
+  - 跨证书或跨设备可在「设置 → 配置备份与跨版本迁移」一键导出/导入 JSON 备份文件或 `cinehub-backup://` 剪贴板备份码
 
 ---
 
@@ -37,57 +39,31 @@
 
 ### 方式一：无需 Mac，使用 GitHub Actions 云端一键打包 `.ipa`
 
-1. 在 GitHub 上新建一个仓库（公开或私有均可），将整个 `CineHub/` 目录下的所有文件上传到仓库根目录（确保 `.github/workflows/build-ipa.yml` 位于仓库根目录的 `.github/workflows/` 下）。
+1. 在 GitHub 上新建一个仓库（公开或私有均可），将整个 `CineHub/` 目录下的所有文件上传到仓库根目录（确保 `.github/workflows/build-ipa.yml` 位于 `.github/workflows/` 下）。
 2. 打开仓库页面的 **Actions** 标签页，选择 **Build iPadOS Unsigned IPA**，点击 **Run workflow**：
    - `player_core`：
-     - 选 **`ksplayer`**（推荐）：内置 FFmpeg 全能解码内核（支持 MKV / ASS / 多音轨），首次编译耗时约 8~15 分钟。
-     - 选 **`lite`**：仅用苹果原生 AVPlayer，2 分钟极速出包，配合 Infuse/VLC 外部播放器同样好用。
+     - 选 **`vlc`** / 默认完整版（推荐）：内置 `MobileVLCKit` 全能解码内核（支持 MKV / ASS / 多音轨）。
+     - 选 **`lite`**：仅用苹果原生 `AVPlayer`，极速出包，配合 Infuse / VLC / nPlayer 外部播放器同样顺手。
    - `bundle_id`：可保持默认 `com.cinehub.ipad`，或改为你自己的 Bundle ID。
-3. 构建完成后，在底部 **Artifacts** 下载 `CineHub-ksplayer-unsigned-ipa.zip`，解压得到 `.ipa` 文件。
-4. 使用 **巨魔商店（TrollStore）**、**SideStore**、**AltStore**、**全能签 / 轻松签** 或 **Sideloadly** 签名安装到你的 iPad。
+3. 构建完成后，在底部 **Artifacts** 下载产物压缩包，解压得到 `.ipa` 文件。
+4. 使用 **TrollStore（巨魔商店）**、**SideStore**、**AltStore**、**全能签 / 轻松签** 或 **Sideloadly** 签名安装到你的 iPad。
 
-> **免重填更新提示（可选 GitHub Secrets）**：如果你使用自己的 **Private（私有）GitHub 仓库** 自动打包，可在仓库 **Settings → Secrets and variables → Actions** 中按需添加以下 Secrets，打包时会自动注入 App 作为默认值：
+> **免重填更新提示（可选 GitHub Secrets）**：若使用 **Private（私有）GitHub 仓库** 自动打包，可在仓库 **Settings → Secrets and variables → Actions** 中按需配置：
 > - `TMDB_API_KEY`、`TMDB_API_BASE_URL`、`TMDB_IMAGE_BASE_URL`
 > - `BAIDU_APP_KEY`、`BAIDU_SECRET_KEY`、`BAIDU_ACCESS_TOKEN`、`BAIDU_REFRESH_TOKEN`、`BAIDU_ROOT_PATH`
 >
-> **安全提醒**：若配置了上述 Secrets，请务必保持仓库为 **Private 私有仓库**，避免公开仓库的 Actions 构建产物被他人下载获取个人凭据。同时每次打包构建号 `CFBundleVersion` 会按运行次数自动递增，支持同签名直接覆盖升级。
+> 配置了个人凭据时请务必保持仓库为 **Private 私有仓库**。
 
 ### 方式二：在 Mac 上用 Xcode 直接编译安装到 iPad
 
 ```bash
-# 1. 安装 XcodeGen（如尚未安装）
 brew install xcodegen
-
-# 2. 进入项目目录并生成 Xcode 工程
 cd CineHub
 xcodegen generate
-
-# 3. 用 Xcode 打开工程
 open CineHub.xcodeproj
 ```
 
-在 Xcode 中：
-1. 选中顶部 Target `CineHub` -> **Signing & Capabilities** -> 选择你的 Apple ID Team，并将 `Bundle Identifier` 改为唯一值（例如 `com.yourname.cinehub`）。
-2. 用数据线连接 iPad，顶部设备选择你的 iPad，按下 **`Cmd + R`** 直接编译安装！
-
----
-
-## 首次使用配置指南
-
-1. **体验演示海报墙**：首次打开 App 会自动加载 3 部开源测试影视流，可直接点击测试播放与进度续播。
-2. **配置 TMDB 刮削**：进入左侧 **设置 -> TMDB 海报墙刮削设置**，填入你在 [themoviedb.org](https://www.themoviedb.org/settings/api) 免费申请的 API Key（v3）或 Read Access Token（v4）；如果国内网络直连不稳定，可在下方填入你自己的 TMDB API / 图片反代域名。
-3. **挂载 WebDAV（推荐配合 AList / OpenList）**：
-   - 进入 **文件源 -> 右上角 `+`** -> 选择 **WebDAV**。
-   - 填写服务器地址（例如 `http://192.168.1.10:5244/dav`）、用户名和密码，点「测试连接」通过后保存。
-   - 点击「浏览文件并选目录刮削」，进入电影或剧集目录，点击右上角 **「加入海报墙并刮削」**。
-4. **直连百度网盘**：
-   - 进入 **文件源 -> 右上角 `+`** -> 选择 **百度网盘**。
-   - 可选择直接填入已有 `Access Token`，或在 [百度网盘开放平台](https://pan.baidu.com/union) 创建应用（回调地址填写 `cinehub://baidu-oauth`），在 App 内填入 `AppKey` 与 `SecretKey` 一键网页授权登录（已保存的默认凭据会自动预填，后续也可在片源卡片右上角点击「编辑 / 重新授权」）。
-   - 注：百度网盘原画流畅度受账号 SVIP 限速策略影响。
-
-5. **跨版本更新保留配置（无需每次重填 API Key）**：
-   - **同证书覆盖升级 / 重装**：App 会自动在 iPadOS Keychain 保险箱中同步加密备份 TMDB、百度网盘和 WebDAV 配置，重装启动后自动恢复。
-   - **跨证书 / 跨设备迁移**：进入 **设置 → 配置备份与跨版本迁移**，可一键导出 `CineHub-Config-Backup.json` 到 iCloud / 文件，或复制 `cinehub-backup://` 备份码，在新装 App 中一键导入恢复。
+选中 Target `CineHub` -> **Signing & Capabilities** 配置签名团队与唯一 `Bundle Identifier`，连接 iPad 按下 **`Cmd + R`** 即可运行。
 
 ---
 
@@ -96,33 +72,38 @@ open CineHub.xcodeproj
 ```text
 CineHub/
 ├── .github/workflows/build-ipa.yml   # 云端 macOS 自动编译未签名 IPA
-├── project.yml                       # XcodeGen 完整版配置（含 KSPlayer）
+├── project.yml                       # XcodeGen 完整版配置（含 MobileVLCKit）
 ├── project-lite.yml                  # XcodeGen 轻量版配置（纯 AVPlayer）
 ├── Resources/
-│   └── Assets.xcassets/              # 主题色、启动背景色与 AppIcon 占位
+│   └── Assets.xcassets/              # 主题色、启动背景色与 AppIcon
 └── Sources/
     ├── App/CineHubApp.swift          # App 入口与全屏播放器托管
-    ├── Models/MediaModels.swift      # 媒体源、海报墙、剧集、进度、设置模型
-    ├── Store/LibraryStore.swift      # 本地持久化、刮削调度、续播与外部播放器唤起
+    ├── Models/MediaModels.swift      # 媒体源、海报墙、候选匹配、配额与设置模型
+    ├── Store/LibraryStore.swift      # 持久化、4路并发刮削、手动匹配与进度管理
     ├── Services/
-    │   ├── KeychainHelper.swift      # iPadOS Keychain 凭据加密存储
-    │   ├── MediaProvider.swift       # 统一片源协议与递归目录扫描
-    │   ├── WebDAVClient.swift        # RFC 4918 WebDAV 客户端与 XML 解析器
-    │   ├── BaiduNetdiskClient.swift  # 百度网盘 xpan API + OAuth 2.0 客户端
-    │   ├── MediaFilenameParser.swift # 中英文影视文件名/季集/画质标签解析器
-    │   ├── MediaSeriesGrouping.swift # 同系列多部电影/多季剧集智能聚合引擎
-    │   └── TMDBService.swift         # TMDB v3/v4 元数据与分集刮削服务
+    │   ├── ArtworkCache.swift        # 内存 NSCache + 磁盘 SHA-256 双级下采样图片缓存
+    │   ├── KeychainHelper.swift      # iPadOS Keychain 凭据与配置保险箱存储
+    │   ├── MediaProvider.swift       # 统一片源协议与容错递归目录扫描
+    │   ├── WebDAVClient.swift        # RFC 4918 WebDAV 客户端与多语言字幕发现
+    │   ├── BaiduNetdiskClient.swift  # 百度网盘 xpan API、OAuth 2.0 与容量配额客户端
+    │   ├── MediaFilenameParser.swift # 动漫/影视/综艺文件名、特别篇与画质标签解析器
+    │   ├── MediaSeriesGrouping.swift # 同系列电影/多季剧集智能聚合引擎
+    │   └── TMDBService.swift         # TMDB v3/v4 智能评分匹配、手动搜索与分集刮削
     ├── Player/
-    │   └── PlayerContainerView.swift # KSPlayer 双核 + AVKit 降级 + 外部播放器联动
+    │   ├── PlayerContainerView.swift # MobileVLCKit + AVPlayer 双核无缝切集、锁屏与控制中心联动
+    │   ├── PlayerGestureView.swift   # UIKit 分区双击、亮度/音量/进度滑动与长按倍速手势层
+    │   └── PlayerOverlays.swift      # 侧滑选集/系列/目录抽屉与音画同步/比例/睡眠设置面板
     └── Views/
-        ├── Theme.swift               # 暗黑影院配色与海报/继续观看卡片组件
-        ├── RootNavigationView.swift  # iPadOS NavigationSplitView 侧边栏框架
-        ├── HomeView.swift            # Hero 轮播 + 继续观看 + 分类货架
-        ├── MediaGridView.swift       # 自适应海报墙、搜索、类型筛选与排序
-        ├── MediaDetailView.swift     # 电影/剧集详情页与分季选集列表
-        ├── SourcesView.swift         # 媒体源管理页
-        ├── AddSourceSheet.swift      # 添加 WebDAV / 百度网盘向导
-        ├── FileBrowserView.swift     # 远程目录浏览器与一键目录刮削
-        ├── HistoryView.swift         # 观看记录页
-        └── SettingsView.swift        # TMDB、解码器与媒体库设置页
+        ├── Theme.swift               # 液态玻璃材质修饰器、缓存图片组件与已看徽标海报卡片
+        ├── RootNavigationView.swift  # iPadOS NavigationSplitView 侧边栏与 ⌘F 全局快捷键
+        ├── SearchHubView.swift       # 全局全字段搜索中心、分类胶囊与热门标签速选
+        ├── HomeView.swift            # 自动轮播 Hero、智能专区货架与继续观看菜单
+        ├── MediaGridView.swift       # 多维筛选海报墙、海报密度切换与 A–Z 拼音快速索引条
+        ├── MediaDetailView.swift     # 详情页、演职员跳转、外部播放器菜单与双模式选集
+        ├── TMDBMatchSheet.swift      # 手动搜索匹配 TMDB 可视化候选卡片弹窗
+        ├── SourcesView.swift         # 媒体源管理、百度网盘容量条与已刮削目录标签
+        ├── AddSourceSheet.swift      # 添加/编辑 WebDAV 与百度网盘向导
+        ├── FileBrowserView.swift     # 交互式面包屑远程目录浏览器与目录连播
+        ├── HistoryView.swift         # 分段筛选观看记录页、滑动标记已看与一键清空
+        └── SettingsView.swift        # 手势操控、海报密度、图片缓存清理与备份迁移设置页
 ```

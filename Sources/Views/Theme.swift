@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum CineTheme {
     static let bgPrimary = Color(red: 0.027, green: 0.039, blue: 0.078)
@@ -35,6 +36,29 @@ enum CineTheme {
 struct CineLiquidBackground: View {
     var artworkURL: String? = nil
 
+    @State private var loadedImage: UIImage?
+    @State private var loadedURL: String?
+
+    private var normalizedArtworkURL: String? {
+        guard let artworkURL else { return nil }
+        let trimmed = artworkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private var activeBackgroundPair: (image: UIImage, key: String)? {
+        guard let target = normalizedArtworkURL else { return nil }
+        if loadedURL == target, let loadedImage {
+            return (loadedImage, target)
+        }
+        if let cached = ArtworkCache.shared.cachedMemoryImage(for: target, maxPixelSize: 1400) {
+            return (cached, target)
+        }
+        if let loadedImage, let loadedURL {
+            return (loadedImage, loadedURL)
+        }
+        return nil
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -49,19 +73,16 @@ struct CineLiquidBackground: View {
                 )
 
                 // Soft atmospheric bleed from currently featured poster/backdrop
-                if let artworkURL, let url = URL(string: artworkURL) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let img) = phase {
-                            img
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .blur(radius: 72)
-                                .opacity(0.20)
-                                .saturation(1.35)
-                        }
-                    }
-                    .animation(.easeInOut(duration: 0.6), value: artworkURL)
+                if let bg = activeBackgroundPair {
+                    Image(uiImage: bg.image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .blur(radius: 72)
+                        .opacity(0.20)
+                        .saturation(1.35)
+                        .transition(.opacity)
+                        .id(bg.key)
                 }
 
                 // Aurora radial light pools giving translucent glass cards real color refraction
@@ -103,9 +124,42 @@ struct CineLiquidBackground: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+            .animation(.easeInOut(duration: 0.6), value: activeBackgroundPair?.key)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+        .task(id: normalizedArtworkURL) {
+            let target = normalizedArtworkURL
+            guard let target else {
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    loadedImage = nil
+                    loadedURL = nil
+                }
+                return
+            }
+
+            if let cached = ArtworkCache.shared.cachedMemoryImage(for: target, maxPixelSize: 1400) {
+                if loadedURL != target || loadedImage !== cached {
+                    withAnimation(.easeInOut(duration: 0.5)) {
+                        loadedImage = cached
+                        loadedURL = target
+                    }
+                }
+                return
+            }
+
+            let fetched = await ArtworkCache.shared.image(for: target, maxPixelSize: 1400)
+            guard !Task.isCancelled, normalizedArtworkURL == target else { return }
+            withAnimation(.easeInOut(duration: 0.6)) {
+                if let fetched {
+                    loadedImage = fetched
+                    loadedURL = target
+                } else {
+                    loadedImage = nil
+                    loadedURL = nil
+                }
+            }
+        }
     }
 }
 
@@ -312,29 +366,107 @@ struct RemoteArtworkImage: View {
     let urlString: String?
     var fallbackIcon: String = "film"
     var titleOverlay: String? = nil
+    var maxPixelSize: Int = 640
+
+    @State private var loadedImage: UIImage?
+    @State private var loadedKey: String?
+    @State private var failedKey: String?
+
+    init(
+        urlString: String?,
+        fallbackIcon: String = "film",
+        titleOverlay: String? = nil,
+        maxPixelSize: Int = 640
+    ) {
+        self.urlString = urlString
+        self.fallbackIcon = fallbackIcon
+        self.titleOverlay = titleOverlay
+        self.maxPixelSize = maxPixelSize
+
+        if let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            let key = "\(max(1, maxPixelSize))|\(trimmed)"
+            let cached = ArtworkCache.shared.cachedMemoryImage(for: trimmed, maxPixelSize: maxPixelSize)
+            _loadedImage = State(initialValue: cached)
+            _loadedKey = State(initialValue: cached != nil ? key : nil)
+        } else {
+            _loadedImage = State(initialValue: nil)
+            _loadedKey = State(initialValue: nil)
+        }
+        _failedKey = State(initialValue: nil)
+    }
+
+    private var normalizedURLString: String? {
+        guard let urlString else { return nil }
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private var cacheTaskKey: String {
+        guard let normalizedURLString else { return "" }
+        return "\(max(1, maxPixelSize))|\(normalizedURLString)"
+    }
+
+    private var displayImage: UIImage? {
+        guard let normalizedURLString else { return nil }
+        let currentKey = cacheTaskKey
+        if loadedKey == currentKey, let loadedImage {
+            return loadedImage
+        }
+        return ArtworkCache.shared.cachedMemoryImage(for: normalizedURLString, maxPixelSize: maxPixelSize)
+    }
 
     var body: some View {
         Group {
-            if let urlString, let url = URL(string: urlString) {
-                AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.25))) { phase in
-                    switch phase {
-                    case .empty:
-                        placeholderView(loading: true)
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    case .failure:
-                        placeholderView(loading: false)
-                    @unknown default:
-                        placeholderView(loading: false)
-                    }
-                }
+            if let image = displayImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else if normalizedURLString != nil {
+                placeholderView(loading: failedKey != cacheTaskKey)
             } else {
                 placeholderView(loading: false)
             }
         }
         .clipped()
+        .task(id: cacheTaskKey) {
+            let targetKey = cacheTaskKey
+            let targetURL = normalizedURLString
+            let targetMaxPixel = maxPixelSize
+
+            guard let targetURL else {
+                loadedImage = nil
+                loadedKey = nil
+                failedKey = nil
+                return
+            }
+
+            if let cached = ArtworkCache.shared.cachedMemoryImage(for: targetURL, maxPixelSize: targetMaxPixel) {
+                if loadedKey != targetKey || loadedImage !== cached {
+                    loadedImage = cached
+                    loadedKey = targetKey
+                }
+                failedKey = nil
+                return
+            }
+
+            if loadedKey != targetKey {
+                loadedImage = nil
+                loadedKey = nil
+            }
+            failedKey = nil
+
+            let fetched = await ArtworkCache.shared.image(for: targetURL, maxPixelSize: targetMaxPixel)
+            guard !Task.isCancelled, cacheTaskKey == targetKey else { return }
+            if let fetched {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    loadedImage = fetched
+                    loadedKey = targetKey
+                }
+                failedKey = nil
+            } else {
+                failedKey = targetKey
+            }
+        }
     }
 
     private func placeholderView(loading: Bool) -> some View {
@@ -371,9 +503,19 @@ struct RemoteArtworkImage: View {
 struct PosterCardView: View {
     let item: MediaItem
     var progress: PlaybackProgress? = nil
+    var isWatched: Bool = false
 
     private var showsStackLayers: Bool {
         item.isMovieSeries || item.seasonNumbers.count > 1
+    }
+
+    private var showsWatchedBadge: Bool {
+        isWatched || progress?.isCompleted == true
+    }
+
+    private var showsProgressBar: Bool {
+        guard !showsWatchedBadge, let progress else { return false }
+        return progress.progressRatio > 0.02 && !progress.isCompleted
     }
 
     var body: some View {
@@ -457,11 +599,58 @@ struct PosterCardView: View {
                             .padding(8)
                         }
                     }
+                    .overlay(alignment: .bottomLeading) {
+                        if showsWatchedBadge {
+                            HStack(spacing: 3) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("已看")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 3.5)
+                            .background {
+                                Capsule()
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [
+                                                        Color(red: 0.06, green: 0.72, blue: 0.51).opacity(0.62),
+                                                        Color(red: 0.02, green: 0.55, blue: 0.42).opacity(0.45)
+                                                    ],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                )
+                                            )
+                                    )
+                            }
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [
+                                                .white.opacity(0.55),
+                                                Color(red: 0.35, green: 0.96, blue: 0.72).opacity(0.45)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 0.8
+                                    )
+                            )
+                            .foregroundStyle(.white)
+                            .shadow(color: Color(red: 0.06, green: 0.72, blue: 0.51).opacity(0.35), radius: 6, x: 0, y: 2)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, showsProgressBar ? 10 : 8)
+                        }
+                    }
                     .overlay(alignment: .bottomTrailing) {
                         if item.type == .tvShow && item.seasonNumbers.count > 1 {
                             Text("共 \(item.seasonNumbers.count) 季")
                                 .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 7.5)
                                 .padding(.vertical, 3.5)
                                 .background {
                                     Capsule()
@@ -471,7 +660,7 @@ struct PosterCardView: View {
                                 .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.75))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 8)
-                                .padding(.bottom, (progress != nil && progress!.progressRatio > 0.02 && !progress!.isCompleted) ? 10 : 8)
+                                .padding(.bottom, showsProgressBar ? 10 : 8)
                         }
                     }
                     .overlay {
@@ -480,7 +669,7 @@ struct PosterCardView: View {
                             .allowsHitTesting(false)
                     }
 
-                    if let progress, progress.progressRatio > 0.02, !progress.isCompleted {
+                    if showsProgressBar, let progress {
                         GeometryReader { geo in
                             VStack {
                                 Spacer()
