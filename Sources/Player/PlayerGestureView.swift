@@ -46,7 +46,7 @@ enum GestureFeedback: Equatable {
 
 // MARK: - UIKit Edge-Guarded Pan & Full-Screen Gesture Catching View
 
-private final class EdgeGuardedPanGestureRecognizer: UIPanGestureRecognizer {
+fileprivate final class EdgeGuardedPanGestureRecognizer: UIPanGestureRecognizer {
     private(set) var initialTouchLocation: CGPoint = .zero
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -354,7 +354,7 @@ struct PlayerGestureView: UIViewRepresentable {
             }
         }
 
-        @objc func handlePan(_ recognizer: EdgeGuardedPanGestureRecognizer) {
+        @objc fileprivate func handlePan(_ recognizer: EdgeGuardedPanGestureRecognizer) {
             guard !parent.isLocked,
                   let view = recognizer.view as? GestureCatchingUIView else {
                 return
